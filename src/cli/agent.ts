@@ -3,6 +3,7 @@ import { getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions'
 const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
 const MAX_TOOL_ROUNDS = 24
+const MAX_TOOL_CALLS = 24
 const MAX_TOOL_RESULT_CHARACTERS = 24_000
 const MAX_HISTORY_MESSAGES = 50
 
@@ -57,6 +58,7 @@ export async function runAgentTurn(
   const activeModel = options.model ?? getConfiguredModel()
   const suppliedPrompts = messages.flatMap((message) => message.role === 'user' ? [message.content] : [])
   const inheritedSensitiveValues = sensitiveValuesFromPrompts(suppliedPrompts)
+  let toolCallCount = 0
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     const completion = await requestCompletion(messages, {
@@ -73,12 +75,17 @@ export async function runAgentTurn(
     messages.push(assistantMessage)
 
     if (completion.toolCalls.length === 0) {
+      if (!completion.content) throw new Error('Groq returned an empty response with no tool calls.')
       trimHistory(messages)
       return completion.content ?? ''
     }
 
     for (const call of completion.toolCalls) {
-      callbacks.onToolCall?.(call.function.name, call.function.arguments)
+      toolCallCount += 1
+      if (toolCallCount > MAX_TOOL_CALLS) {
+        throw new Error(`The model exceeded Phloem's limit of ${MAX_TOOL_CALLS} tool calls for one response.`)
+      }
+      callbacks.onToolCall?.(call.function.name, redactToolArguments(call.function.arguments))
       let result: unknown
       let isError = false
       try {
@@ -125,6 +132,27 @@ function serializeToolResult(value: unknown): string {
   const serialized = JSON.stringify(value)
   if (serialized.length <= MAX_TOOL_RESULT_CHARACTERS) return serialized
   return serialized.slice(0, MAX_TOOL_RESULT_CHARACTERS) + '\n[Tool output truncated by Phloem.]'
+}
+
+function redactToolArguments(value: string): string {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    return '[invalid tool arguments]'
+  }
+  const redact = (item: unknown): void => {
+    if (Array.isArray(item)) {
+      for (const child of item) redact(child)
+      return
+    }
+    if (!isRecord(item)) return
+    if (item.type === 'fill' && typeof item.value === 'string') item.value = '[redacted]'
+    if (Array.isArray(item.sensitiveValues)) item.sensitiveValues = item.sensitiveValues.map(() => '[redacted]')
+    for (const child of Object.values(item)) redact(child)
+  }
+  redact(parsed)
+  return JSON.stringify(parsed)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -190,8 +218,8 @@ async function requestCompletion(
     let chunk: GroqStreamChunk
     try {
       chunk = JSON.parse(data) as GroqStreamChunk
-    } catch {
-      return
+    } catch (error) {
+      throw new Error('Groq returned a malformed streaming event.', { cause: error })
     }
     const choice = chunk.choices?.[0]
     const text = choice?.delta?.content
@@ -218,11 +246,11 @@ async function requestCompletion(
     while (true) {
       const { done, value } = await reader.read()
       buffer += decoder.decode(value, { stream: !done })
-      let delimiter = buffer.indexOf('\n\n')
-      while (delimiter >= 0) {
-        consumeEvent(buffer.slice(0, delimiter))
-        buffer = buffer.slice(delimiter + 2)
-        delimiter = buffer.indexOf('\n\n')
+      let delimiter = /\r?\n\r?\n/.exec(buffer)
+      while (delimiter) {
+        consumeEvent(buffer.slice(0, delimiter.index))
+        buffer = buffer.slice(delimiter.index + delimiter[0].length)
+        delimiter = /\r?\n\r?\n/.exec(buffer)
       }
       if (done) break
     }

@@ -1,12 +1,6 @@
-# Phloem-AI
+<h1 align="center"> PHLOEM-AI </h1>
 
-Phloem-AI is a terminal web-testing agent. Its interactive TUI uses Groq-hosted
-Qwen to explore a live web application through a restricted Playwright browser
-interface. Phloem records browser facts, evaluates explicit assertions, saves
-reusable test plans, and can replay those plans deterministically without a
-model.
-
-Phloem is a standalone CLI; it does not expose an MCP server.
+Phloem-AI is a CLI Agent that performs runtime AI-assisted verification on web based applications.
 
 ## Requirements and installation
 
