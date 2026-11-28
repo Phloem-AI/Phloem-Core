@@ -110,12 +110,27 @@ class SessionManager {
   }
 
   async closeAll(): Promise<void> {
-    const active = [...this.sessions.values()]
-    this.sessions.clear()
-    const results = await Promise.allSettled(active.map(({ browser }) => browser.close()))
-    const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+    const active = [...this.sessions.keys()]
+    const failures: string[] = []
+    for (const id of active) {
+      try {
+        const result = await endSession(id)
+        if (isRecord(result) && typeof result.closeError === 'string') failures.push(`${id}: ${result.closeError}`)
+      } catch (error) {
+        failures.push(`${id}: ${errorMessage(error)}`)
+        const managed = this.sessions.get(id)
+        if (managed) {
+          this.sessions.delete(id)
+          try {
+            await managed.browser.close()
+          } catch (closeError) {
+            failures.push(`${id}: ${errorMessage(closeError)}`)
+          }
+        }
+      }
+    }
     if (failures.length > 0) {
-      throw new Error(`Failed to close ${failures.length} browser session(s): ${failures.map((item) => errorMessage(item.reason)).join('; ')}`)
+      throw new Error(`Failed to finish ${failures.length} browser session operation(s): ${failures.join('; ')}`)
     }
   }
 
@@ -496,8 +511,23 @@ async function endSession(sessionId: string): Promise<unknown> {
     evidencePath?: string
     error?: string
   }> = []
-  await ensureEvidenceDirectory(`bug-reproductions/${managed.id}`)
+  let evidenceDirectoryError: string | undefined
+  if (managed.bugs.length > 0) {
+    try {
+      await ensureEvidenceDirectory(`bug-reproductions/${managed.id}`)
+    } catch (error) {
+      evidenceDirectoryError = errorMessage(error).slice(0, 500)
+    }
+  }
   for (const bug of managed.bugs) {
+    if (evidenceDirectoryError) {
+      bugVideos.push({
+        bugId: bug.bugId,
+        title: bug.title,
+        error: `Could not prepare bug reproduction evidence: ${evidenceDirectoryError}`,
+      })
+      continue
+    }
     if (bug.steps.some((step) => step.op.type === 'fill')) {
       bugVideos.push({
         bugId: bug.bugId,

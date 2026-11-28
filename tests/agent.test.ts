@@ -77,3 +77,47 @@ test('agent validates tool calls and appends tool results before continuing', as
   assert.ok(messages.some((message) => message.role === 'tool' && message.content === '[]'))
   assert.equal(responses.length, 0)
 })
+
+test('agent redacts sensitive browser fill values before display callbacks', async (context) => {
+  const toolArguments = {
+    sessionId: '00000000-0000-4000-8000-000000000001',
+    op: {
+      type: 'fill',
+      target: { role: 'textbox', name: 'Password' },
+      value: 'do-not-display-this',
+    },
+  }
+  const toolCallChunk = `data: ${JSON.stringify({
+    choices: [{
+      delta: {
+        tool_calls: [{
+          index: 0,
+          id: 'call-1',
+          type: 'function',
+          function: { name: 'browser_act', arguments: JSON.stringify(toolArguments) },
+        }],
+      },
+    }],
+  })}\r\n\r\n`
+  const responses = [
+    responseWithEvents([toolCallChunk, 'data: [DONE]\r\n\r\n']),
+    responseWithEvents(['data: {"choices":[{"delta":{"content":"Done."}}]}\n\n', 'data: [DONE]\n\n']),
+  ]
+  context.mock.method(globalThis, 'fetch', async () => {
+    const response = responses.shift()
+    if (!response) throw new Error('Unexpected extra Groq request in test.')
+    return response
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'fill password' }]
+  const displayedArguments: string[] = []
+
+  await runAgentTurn(messages, {
+    apiKey: 'test-key',
+    model: 'test-model',
+    callbacks: { onToolCall: (_name, args) => displayedArguments.push(args) },
+  })
+
+  assert.equal(displayedArguments.length, 1)
+  assert.equal(displayedArguments[0]?.includes('do-not-display-this'), false)
+  assert.equal(JSON.parse(displayedArguments[0]!).op.value, '[redacted]')
+})
