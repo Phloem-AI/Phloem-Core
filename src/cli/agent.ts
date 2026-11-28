@@ -55,9 +55,7 @@ export async function runAgentTurn(
 ): Promise<string> {
   const callbacks = options.callbacks ?? {}
   const activeModel = options.model ?? getConfiguredModel()
-  const suppliedPrompts = messages
-    .filter((message): message is Extract<ChatMessage, { role: 'user' }> => message.role === 'user')
-    .map((message) => message.content)
+  const suppliedPrompts = messages.flatMap((message) => message.role === 'user' ? [message.content] : [])
   const inheritedSensitiveValues = sensitiveValuesFromPrompts(suppliedPrompts)
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
