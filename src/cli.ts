@@ -1,14 +1,23 @@
 import { runSavedPlan } from './plans/run-saved-plan.js'
 import { listPlans } from './artifacts/store.js'
+import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } from './cli/agent.js'
+import { runInteractiveTui } from './cli/tui.js'
+import { closeCliSessions } from './cli/tools.js'
 
 const HELP = `Phloem-AI
 
 Usage:
-  phloem-ai                         Start the MCP server
+  phloem-ai                         Start the interactive Phloem TUI
+  phloem-ai explore                 Start the interactive Phloem TUI
   phloem-ai list                    List saved plan names
   phloem-ai run <plan-name|path>    Replay a saved test plan
 
-Run options:
+Agent options:
+  --model <id>             Groq model (default: qwen/qwen3.8-27b)
+  --print, -p <prompt>      Run one agent request and print the response
+  --json                   Emit JSONL events for a non-interactive run
+
+Plan replay options:
   --headed                 Show the Chromium window
   --headless               Run without a visible window (default)
   --storage-state <path>   Load Playwright storage state from the working directory
@@ -18,8 +27,9 @@ Run options:
   --json                   Print a machine-readable JSON result
   -h, --help               Show this help
 
-Plans, run records, and evidence use the Phloem data directory. Set
-PHLOEM_DATA_DIR to select a directory (it must be an absolute path).
+Set GROQ_API_KEY for interactive agent use. Set PHLOEM_GROQ_MODEL to override
+the default model. Plans, run records, and evidence use the Phloem data directory;
+set PHLOEM_DATA_DIR to select a directory (it must be an absolute path).
 `
 
 type ParsedRunOptions = {
@@ -32,10 +42,13 @@ type ParsedRunOptions = {
   json: boolean
 }
 
-export async function runCli(args = process.argv.slice(2)): Promise<number | null> {
-  if (args.length === 0) return null
+export async function runCli(args = process.argv.slice(2)): Promise<number> {
   if (args[0] === '--help' || args[0] === '-h' || args[0] === 'help') {
     process.stdout.write(HELP)
+    return 0
+  }
+  if (args[0] === '--version' || args[0] === '-v') {
+    process.stdout.write('0.1.5\n')
     return 0
   }
   if (args[0] === 'list') {
@@ -64,21 +77,31 @@ export async function runCli(args = process.argv.slice(2)): Promise<number | nul
       return 2
     }
   }
-  if (args[0] !== 'run') {
-    process.stderr.write(`Unknown command "${args[0]}".\n\n${HELP}`)
-    return 2
-  }
-  if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
+  if (args.includes('--help') || args.includes('-h')) {
     process.stdout.write(HELP)
     return 0
   }
+  if (args[0] === 'run') {
+    return runPlanCommand(args.slice(1))
+  }
+  if (args[0] !== undefined && args[0] !== 'explore' && args[0] !== '--model' && args[0] !== '--print' && args[0] !== '-p' && args[0] !== '--json') {
+    process.stderr.write(`Unknown command "${args[0]}".\n\n${HELP}`)
+    return 2
+  }
 
-  const parsed = parseRunOptions(args.slice(1))
+  return runAgentCommand(args[0] === 'explore' ? args.slice(1) : args)
+}
+
+async function runPlanCommand(args: string[]): Promise<number> {
+  if (args.includes('--help') || args.includes('-h')) {
+    process.stdout.write(HELP)
+    return 0
+  }
+  const parsed = parseRunOptions(args)
   if ('error' in parsed) {
     process.stderr.write(`${parsed.error}\n\n${HELP}`)
     return 2
   }
-
   try {
     const { planPathOrName, json, ...options } = parsed
     const { planPath, runRecordPath, result } = await runSavedPlan({ planPathOrName, ...options })
@@ -117,6 +140,123 @@ export async function runCli(args = process.argv.slice(2)): Promise<number | nul
     process.stderr.write(`Phloem plan run failed: ${message}\n`)
     return 2
   }
+}
+
+type ParsedAgentOptions = {
+  model: string
+  print: boolean
+  json: boolean
+  prompt: string[]
+}
+
+async function runAgentCommand(args: string[]): Promise<number> {
+  const parsed = parseAgentOptions(args)
+  if ('error' in parsed) {
+    process.stderr.write(`${parsed.error}\n\n${HELP}`)
+    return 2
+  }
+  const apiKey = process.env.GROQ_API_KEY?.trim()
+  if (!apiKey) {
+    process.stderr.write('GROQ_API_KEY is required for Phloem exploration. Set it in your environment and retry.\n')
+    return 2
+  }
+
+  if (!parsed.print) {
+    try {
+      await runInteractiveTui(apiKey, parsed.model)
+      return 0
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'An unexpected startup error occurred.'
+      process.stderr.write(`Phloem TUI failed: ${message}\n`)
+      return 2
+    }
+  }
+
+  const prompt = parsed.prompt.join(' ').trim() || (process.stdin.isTTY ? '' : await readStdin())
+  if (!prompt) {
+    process.stderr.write('--print requires a prompt or piped standard input.\n')
+    return 2
+  }
+
+  const messages: ChatMessage[] = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user', content: prompt },
+  ]
+  try {
+    const response = await runAgentTurn(messages, {
+      apiKey,
+      model: parsed.model,
+      callbacks: {
+        onTextDelta: (delta) => {
+          if (parsed.json) {
+            process.stdout.write(JSON.stringify({ type: 'text_delta', text: delta }) + '\n')
+          } else {
+            process.stdout.write(delta)
+          }
+        },
+        onToolCall: (name, argumentsText) => {
+          if (parsed.json) process.stdout.write(JSON.stringify({ type: 'tool_call', name, arguments: argumentsText }) + '\n')
+        },
+        onToolResult: (name, result, isError) => {
+          if (parsed.json) process.stdout.write(JSON.stringify({ type: 'tool_result', name, result, isError }) + '\n')
+        },
+      },
+    })
+    if (parsed.json) {
+      process.stdout.write(JSON.stringify({ type: 'done', model: parsed.model, response }) + '\n')
+    } else {
+      process.stdout.write('\n')
+    }
+    return 0
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'An unexpected model error occurred.'
+    process.stderr.write(`Phloem agent failed: ${message}\n`)
+    return 2
+  } finally {
+    await closeCliSessions().catch((error: unknown) => {
+      process.stderr.write(`Phloem session cleanup failed: ${error instanceof Error ? error.message : 'unknown error'}\n`)
+    })
+  }
+}
+
+function parseAgentOptions(args: string[]): ParsedAgentOptions | { error: string } {
+  let model = getConfiguredModel()
+  let print = false
+  let json = false
+  const prompt: string[] = []
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!
+    if (arg === '--print' || arg === '-p') {
+      print = true
+      continue
+    }
+    if (arg === '--json') {
+      json = true
+      print = true
+      continue
+    }
+    if (arg === '--model') {
+      const value = args[index + 1]
+      if (!value || value.startsWith('-')) return { error: '--model requires a model ID.' }
+      model = value
+      index += 1
+      continue
+    }
+    if (arg.startsWith('-')) return { error: `Unknown option "${arg}".` }
+    prompt.push(arg)
+  }
+
+  if (prompt.length > 0 && !print) return { error: 'Prompts on the command line require --print.' }
+  return { model, print, json, prompt }
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = []
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  }
+  return Buffer.concat(chunks).toString('utf8').trim()
 }
 
 function parseRunOptions(args: string[]): ParsedRunOptions | { error: string } {
