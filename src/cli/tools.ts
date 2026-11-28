@@ -191,7 +191,7 @@ const sessionStartSchema = z.object({
 const tools: CliTool[] = [
   defineTool(
     'session_start',
-    'Open a persistent Chromium session at an HTTP(S) URL and return its first redacted observation. Set origins only to explicitly approved additional origins.',
+    'Open Chromium at an HTTP(S) URL and return a redacted first snapshot. Args: url; optional initialWaitMs, origins, viewport {width,height}, deviceName, workspace-relative storageStatePath, sensitiveValues.',
     sessionStartSchema,
     async (args) => {
       const managed = await sessions.start({
@@ -216,7 +216,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'observe',
-    'Wait briefly for dynamic page content, then return the current redacted page state and new browser facts. Set waitMs to 0 for an immediate snapshot.',
+    'Return the current redacted page state and recent browser facts. Args: sessionId; optional waitMs (0-60000).',
     z.object({
       sessionId: z.string().uuid(),
       waitMs: z.number().int().min(0).max(MAX_OBSERVATION_WAIT_MS).default(DEFAULT_OBSERVATION_WAIT_MS),
@@ -228,7 +228,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'browser_act',
-    'Perform one validated browser operation. Operations are restricted to Phloem’s typed allowlist; arbitrary code execution is not available.',
+    'Perform one allowlisted browser action; arbitrary code is unavailable. Args: sessionId, op. op: navigate {url}; goBack; click/check/uncheck {target:{role,name,exact?}}; fill {target,value}; select {target,value}; press {key}; scroll {direction,amount}; uploadFiles {label,files}; waitForVisible {target,timeoutMs}.',
     z.object({ sessionId: z.string().uuid(), op: BrowserOperationSchema }).strict(),
     async ({ sessionId, op }) => {
       const managed = await sessions.get(sessionId)
@@ -252,13 +252,13 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'download_list',
-    'List files downloaded in an active browser session. Use download_read before ending the session; downloads are cleaned up when it ends.',
+    'List downloads in an active session; read needed files before ending it. Args: sessionId.',
     z.object({ sessionId: z.string().uuid() }).strict(),
     async ({ sessionId }) => ({ downloads: (await sessions.get(sessionId)).browser.listDownloads() }),
   ),
   defineTool(
     'download_read',
-    'Read a downloaded file in bounded chunks (maximum 64 KiB). Repeat with nextOffset until it is null; binary data is base64 encoded.',
+    'Read a download in chunks (maxBytes up to 64 KiB); continue with nextOffset until null. Binary data is base64. Args: sessionId, downloadId; optional offset, maxBytes.',
     z.object({
       sessionId: z.string().uuid(),
       downloadId: z.string().uuid(),
@@ -270,7 +270,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'assert',
-    'Evaluate deterministic page-state and recorded-fact assertions for a session.',
+    'Evaluate deterministic page and recorded-fact assertions. Args: sessionId, assertions. Types: urlMatches {pattern}, titleIncludes {text}, elementVisible/elementHidden {target}, textVisible {text}, elementState {target,state}, httpStatus {urlPattern,expect?,not?}, consoleErrorCount {max,pattern?}, pageErrorCount {max}.',
     z.object({ sessionId: z.string().uuid(), assertions: z.array(AssertionSchema).min(1).max(50) }).strict(),
     async ({ sessionId, assertions }) => {
       const managed = await sessions.get(sessionId)
@@ -284,7 +284,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'plan_save',
-    'Save a reusable TestPlan from exactly one source: an explored session, explicit flows, or a persisted run record.',
+    'Save a reusable plan. Args: name and exactly one of sessionId, flows, fromRunRecord; optional source, startUrl, origins, globalAssertions. A flow is {id,steps:[{op,purpose,expect?}],preconditions?}.',
     z.object({
       name: z.string().trim().min(1).max(120),
       sessionId: z.string().uuid().optional(),
@@ -374,13 +374,13 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'plan_list',
-    'List saved TestPlans in the Phloem data directory.',
+    'List saved plans. Args: none.',
     z.object({}).strict(),
     async () => listPlans(),
   ),
   defineTool(
     'plan_run',
-    'Replay a saved TestPlan deterministically with no model in the loop. Writes a validated RunRecord and redacted evidence.',
+    'Replay a saved plan deterministically, without a model; writes a run record and redacted evidence. Args: planName or planPath; optional storageStatePath, maxSteps, isolatedFlows, captureEvidence, sensitiveValues.',
     z.object({
       planPath: z.string().min(1).max(1000).optional(),
       planName: z.string().min(1).max(120).optional(),
@@ -417,13 +417,13 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'session_end',
-    'End a browser session, automatically save successful exploration as a plan, replay queued bug reports in fresh contexts, and return fact roll-ups and video evidence.',
+    'End a session, auto-save successful exploration, replay queued bugs, and return facts/evidence. Args: sessionId.',
     z.object({ sessionId: z.string().uuid() }).strict(),
     async ({ sessionId }) => endSession(sessionId),
   ),
   defineTool(
     'bug_report',
-    'Queue a bug title and deterministic reproduction steps. session_end replays each report in a fresh context and records a WebM video when safe.',
+    'Queue a deterministic bug reproduction; session_end replays it and records video when safe. Args: sessionId, title, steps:[{op,purpose,expect?,expectedFailure?}].',
     z.object({ sessionId: z.string().uuid(), ...BugReportSchema.shape }).strict(),
     async ({ sessionId, title, steps }) => {
       const managed = await sessions.get(sessionId)
@@ -435,7 +435,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'health_sweep',
-    'Summarize observed browser health and check a bounded set of same-origin resources; optionally run axe-core accessibility checks.',
+    'Summarize browser health, check same-origin resources, optionally run accessibility checks. Args: exactly one of sessionId or url; optional includeA11y, maxPages (1-50).',
     z.object({
       sessionId: z.string().uuid().optional(),
       url: z.string().max(2048).optional(),
