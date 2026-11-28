@@ -1,6 +1,7 @@
 <h1 align="center"> PHLOEM-AI </h1>
 
 Phloem-AI is a CLI Agent that performs runtime AI-assisted verification on web based applications.
+The CLI owns the interactive agent and TUI; there is no MCP transport.
 
 ## Requirements and installation
 

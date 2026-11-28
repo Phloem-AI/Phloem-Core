@@ -74,6 +74,7 @@ export async function runInteractiveTui(apiKey: string, model = getConfiguredMod
     status.setText(value)
     tui.requestRender()
   }
+  let onSigterm = (): void => undefined
   const close = async (): Promise<void> => {
     if (closing) return
     closing = true
@@ -81,10 +82,20 @@ export async function runInteractiveTui(apiKey: string, model = getConfiguredMod
     if (reaper) clearInterval(reaper)
     try {
       await closeCliSessions()
-    } finally {
+    } catch (error) {
+      process.stderr.write(`Phloem session cleanup failed: ${errorMessage(error)}\n`)
+    }
+    process.removeListener('SIGTERM', onSigterm)
+    try {
       tui.stop()
+    } catch (error) {
+      process.stderr.write(`Phloem terminal cleanup failed: ${errorMessage(error)}\n`)
+    } finally {
       resolveClosed()
     }
+  }
+  onSigterm = (): void => {
+    void close()
   }
 
   addText(`\u001b[1;38;5;39mPhloem\u001b[0m  ${DISCLAIMER}\n`)
@@ -195,6 +206,7 @@ export async function runInteractiveTui(apiKey: string, model = getConfiguredMod
     void close()
     return { consume: true }
   })
+  process.once('SIGTERM', onSigterm)
 
   reaper = setInterval(() => {
     void reapCliSessions().catch((error: unknown) => {
