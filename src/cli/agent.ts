@@ -67,23 +67,21 @@ export async function runAgentTurn(
       ...(options.signal ? { signal: options.signal } : {}),
       ...(callbacks.onTextDelta ? { onTextDelta: callbacks.onTextDelta } : {}),
     })
-    if (completion.toolCalls.length === 0 && !completion.content) {
-      throw new Error('Groq returned an empty response with no tool calls.')
-    }
-    if (toolCallCount + completion.toolCalls.length > MAX_TOOL_CALLS) {
-      throw new Error(`The model exceeded Phloem's limit of ${MAX_TOOL_CALLS} tool calls for one response.`)
-    }
-    const assistantMessage: ChatMessage = {
-      role: 'assistant',
-      content: completion.content,
-      ...(completion.toolCalls.length ? { tool_calls: completion.toolCalls } : {}),
-    }
-    messages.push(assistantMessage)
-
     if (completion.toolCalls.length === 0) {
+      if (!completion.content) throw new Error('Groq returned an empty response with no tool calls.')
+      messages.push({ role: 'assistant', content: completion.content })
       trimHistory(messages)
       return completion.content
     }
+
+    if (toolCallCount + completion.toolCalls.length > MAX_TOOL_CALLS) {
+      throw new Error(`The model exceeded Phloem's limit of ${MAX_TOOL_CALLS} tool calls for one response.`)
+    }
+    messages.push({
+      role: 'assistant',
+      content: completion.content,
+      tool_calls: completion.toolCalls,
+    })
 
     for (const call of completion.toolCalls) {
       toolCallCount += 1

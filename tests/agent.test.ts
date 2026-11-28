@@ -121,3 +121,21 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
   assert.equal(displayedArguments[0]?.includes('do-not-display-this'), false)
   assert.equal(JSON.parse(displayedArguments[0]!).op.value, '[redacted]')
 })
+
+test('agent rejects oversized tool batches without leaving unresolved calls in history', async (context) => {
+  const toolCalls = Array.from({ length: 25 }, (_, index) => ({
+    index,
+    id: `call-${index}`,
+    type: 'function',
+    function: { name: 'plan_list', arguments: '{}' },
+  }))
+  const chunk = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls } }] })}\r\n\r\n`
+  context.mock.method(globalThis, 'fetch', async () => responseWithEvents([chunk, 'data: [DONE]\r\n\r\n']))
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'list plans repeatedly' }]
+
+  await assert.rejects(
+    runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' }),
+    /limit of 24 tool calls/,
+  )
+  assert.deepEqual(messages.map((message) => message.role), ['system', 'user'])
+})

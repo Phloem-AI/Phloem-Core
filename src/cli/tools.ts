@@ -752,6 +752,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'An unexpected error occurred.'
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function requireProvidedUrl(value: string | undefined): string {
   if (!value) throw new Error('Provide either sessionId or url.')
   return value
