@@ -42,7 +42,7 @@ test('download URLs can be external without relaxing navigation origin or URL re
   assert.throws(() => resolveDownloadUrl('https://shop.example.test/report.zip', startUrl.href, policy), /subdomains/)
 })
 
-test('explicit MCP origins are validated and restricted to exact origins', () => {
+test('explicit allowed origins are validated and restricted to exact origins', () => {
   const startUrl = parseWebsiteUrl('https://example.test')
   const policy = createNavigationPolicy(startUrl, '', ['https://payments.test'])
   assert.equal(resolveAllowedNavigation('https://payments.test/checkout', startUrl.href, policy).origin, 'https://payments.test')

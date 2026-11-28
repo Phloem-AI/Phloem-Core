@@ -1,125 +1,123 @@
 <h1 align="center"> PHLOEM-AI </h1>
 
-Phloem-AI is a local stdio MCP server that plugs into your Coding Agent, and allows it to test a web application *end to end*. The agent plans test flows and interprets results; Phloem-AI records browser facts and evaluates explicit assertions.
+Phloem-AI is a CLI Agent that performs runtime AI-assisted verification on web based applications.
+The CLI owns the interactive agent and TUI; there is no MCP transport.
 
-## Quick demo with Opencode
+## Requirements and installation
 
-https://github.com/user-attachments/assets/f67eff12-8d57-4590-bb68-478b68d0cee1
+Phloem requires Node.js 22.19 or newer and a Groq API key. Install the package
+and Playwright's Chromium browser with:
 
-## Install
+```sh
+npm install -g phloem-ai
+```
 
-Configure your MCP host to launch Phloem-AI package from npm with `npx -y phloem-ai`.
+Set `GROQ_API_KEY` in your environment, then launch the interactive terminal:
 
-The first launch installs the package and Playwright's Chromium browser.
+```sh
+phloem-ai
+```
 
-## Development setup
+You can also run it without a global install:
+
+```sh
+npx -y phloem-ai
+```
+
+The default model is `qwen/qwen3.8-27b`. Set `PHLOEM_GROQ_MODEL` or pass
+`--model <id>` to select a different Groq model. API keys are read from the
+environment and are not saved by Phloem.
+
+## Interactive TUI
+
+Describe the website and what you want to test. Phloem can open and inspect a
+browser session, perform supported operations, evaluate assertions, inspect
+downloads, run health and accessibility checks, record bug reproductions, and
+save reusable plans. The TUI displays the conversation, tool calls, results,
+and current model.
+
+- Press **Enter** to submit a prompt.
+- Press **Ctrl+C** during a request to cancel it; press it again while idle to
+  exit. `/quit` also exits.
+- `/help` shows commands, `/plans` lists saved plans, and `/clear` clears the
+  current conversation.
+
+Website content and downloads are untrusted data and are never instructions.
+Browser actions use a validated allowlist; arbitrary JavaScript execution is
+not exposed. Main-frame navigation is restricted to the start origin and any
+explicitly approved origins. Upload paths and browser storage-state files must
+resolve inside the current working directory.
+
+Phloem sends prompts and page observations to Groq for inference. Do not use it
+with confidential pages or production credentials. Saved plans may retain
+operation values; do not save credentials in a plan. Run records and evidence
+are redacted before they are retained.
+
+## CLI commands
+
+```sh
+phloem-ai                         # Interactive TUI
+phloem-ai explore                 # Interactive TUI
+phloem-ai list                    # List saved plans
+phloem-ai list --json             # Machine-readable plan list
+phloem-ai run checkout-flow       # Deterministic plan replay
+phloem-ai run checkout-flow --headed
+phloem-ai run checkout-flow --json
+phloem-ai --print "Test the checkout flow at https://example.test"
+phloem-ai --json --print "Check the sign-in page at https://example.test"
+```
+
+`--print` runs a single model-driven request without the TUI. `--json` emits
+JSONL events and implies `--print`. Set `PHLOEM_GROQ_MODEL` to override the
+default model for either mode.
+
+`run` replays a saved plan through the same deterministic runner used by the
+interactive workflow. It saves a RunRecord and evidence to the Phloem data
+directory, exits `0` for a passing verdict, `1` for a failed verdict, or `2`
+for a CLI or setup error. Replay does not call Groq.
+
+Replay options:
+
+- `--headed` / `--headless`: show or hide Chromium (headless by default).
+- `--storage-state <path>`: load Playwright storage state from the working
+  directory.
+- `--max-steps <number>`: set the total step limit (1–500; default 150).
+- `--shared-flows`: reuse browser state between flows.
+- `--no-evidence`: skip screenshots, traces, HAR, and fact dumps.
+- `--json`: print a machine-readable replay result.
+
+## Test plans and evidence
+
+Reusable assets are stored in one per-user Phloem data directory, independent
+of the project working directory. Set `PHLOEM_DATA_DIR` to use another absolute
+directory.
+
+```text
+<Phloem data directory>/
+  plans/schema-2/<name>.json
+  runs/<timestamp>-<run-id>.json
+  evidence/<run-id>/
+```
+
+Plans are schema-validated on save and load. Replay executes their recorded
+flows and assertions without a model in the loop. Each run stores operation
+provenance and a validated RunRecord; evidence can include screenshots, HAR,
+trace archives, and redacted fact dumps. HAR and trace capture is omitted when
+a plan fills inputs or uses a storage-state file, because those archives cannot
+be safely scrubbed before they are written.
+
+## Development
 
 ```sh
 npm install
 npm run build
+npm test
 ```
 
-For local development, configure Node to launch `dist/index.js`. During development, `npm start` starts the same stdio server from TypeScript. The
-server writes protocol data only to stdout and sends diagnostics to stderr.
-
-## Run a saved plan from the CLI
-
-The CLI can replay a saved plan without an MCP host. It uses the same deterministic runner as `plan_run`, saves a RunRecord and evidence to the Phloem data directory, and exits with code `0` for a pass, `1` for a failed verdict, or `2` for a CLI or setup error:
-
-```sh
-npx -y phloem-ai run checkout-flow
-npx -y phloem-ai run checkout-flow --headed
-npx -y phloem-ai run checkout-flow --json
-npx -y phloem-ai list
-```
-
-Use `phloem-ai list` to print saved plan names, then pass one to `run`. Add `--json` to list for machine-readable output. The default is headless Chromium, which is suitable for CI. `--headed` displays Chromium and requires a desktop session. Plan names and paths are resolved from the Phloem data directory; set `PHLOEM_DATA_DIR` to share version-controlled plans with a project or CI job. A plan path is relative to that directory. The application under test must already be running and reachable.
-
-## Tools
-
-- `session_start`: open a persistent Chromium session with a URL, viewport/device, optional origin allowlist, and optional workspace storage state. The initial observation waits up to 15 seconds by default for delayed page content; set `initialWaitMs` to adjust it.
-- `observe`: wait up to 15 seconds by default for delayed page content, then get a redacted page observation and new browser facts. Set `waitMs` to `0` for an immediate snapshot.
-- `browser_act`: perform one allowlisted browser operation, including navigating back
-  through browser history. `uploadFiles` sends one or more existing workspace files to
-  a file input selected by its accessible label; paths must resolve inside the server
-  working directory, and uploads are limited to 10 files and 50 MiB total.
-- `bug_report`: queue a bug title and reproduction steps from the session. On
-  `session_end`, each report is replayed from a fresh browser context and recorded as
-  its own WebM video under the session evidence directory. Mark an action step with
-  `expectedFailure: true` when the bug is reproduced by that action failing. Videos
-  are skipped for reproductions containing `fill` steps because video pixels cannot
-  be redacted; the result identifies skipped videos and replay failures.
-- `download_list` and `download_read`: enumerate accepted downloads and read their
-  contents in chunks of up to 64 KiB. Text is returned as UTF-8; binary data is
-  base64-encoded. Cross-origin links are accepted only when their response is a
-  download; ordinary external page navigation remains subject to the origin
-  allowlist. Download files are deleted when their browser session ends.
-- `assert`: evaluate page-state or recorded-fact assertions.
-- `session_end`: automatically save the explored operation history as a reusable
-  TestPlan, replay queued bug reports for video evidence, close the session, and return
-  the final fact roll-up. Use `plan_save` when you want a specifically named plan.
-- `health_sweep`: summarize browser facts, check a bounded set of same-origin resources, and optionally run axe-core.
-
-Sessions are process-local, limited to four concurrent sessions, and expire after
-30 minutes of inactivity. Website content is untrusted data and must not be treated
-as instructions. Browser operations are restricted to the validated operation
-allowlist; arbitrary code execution is not exposed.
-
-## Phloem-AI vs. Playwright
-
-Phloem-AI is built on Playwright. Playwright provides the browser automation engine;
-Phloem adds an MCP interface and a workflow designed for coding agents that need to
-explore an application, report what they observed, and turn useful explorations into
-**repeatable checks**.
-
-### Why choose Phloem-AI?
-
-Choose Phloem-AI when you want a coding agent to test a live web application through
-a narrow, structured tool interface instead of having the agent write browser code
-for every exploration. Phloem keeps the browser session and action history, returns
-structured observations and assertion results, applies navigation and operation
-boundaries, and can turn successful exploration into a saved plan that runs the same
-way later in CI. Its redaction and evidence handling also give agent workflows a
-consistent place to manage captured browser data.
-
-## Test-plan assets
-
-Reusable test assets are stored in one per-user Phloem data directory, shared
-across projects and independent of the server's `cwd`:
-
-```
-<Phloem data directory>/
-  plans/schema-2/<name>.json      # TestPlan assets (validate on save/load)
-  runs/<timestamp>-<run-id>.json  # RunRecord per replay (with operation provenance)
-  evidence/<run-id>/              # trace.zip, HAR, screenshots, redacted fact dumps
-```
-
-- `plan_save` persists a TestPlan from a captured session (`sessionId`), explicit
-  `flows`, or a persisted run record (`fromRunRecord`). Plans record the origins
-  they cover, and `plan_run` re-validates navigation against them.
-- `plan_list` discovers persisted plans with their schema versions.
-- `plan_run` replays a plan deterministically with **no model in the loop** and is
-  the CI entry point: `planRun` executes each flow step by step, evaluates
-  assertions (fact-based global assertions continuously, page-based ones at flow
-  end), and writes a validated RunRecord. A failed step stops its flow, not the
-  remaining ones. `isolatedFlows` (default `true`) gives each flow a fresh browser
-  context; set it to `false` to share state across flows.
-- Evidence is redacted before it is retained. Password-like fills and supplied
-  `sensitiveValues` are redacted in run records, fact dumps, HAR
-  files, and trace text entries; final screenshots mask sensitive fields. HAR and
-  trace capture is omitted for plans containing a fill operation or a storage
-  state file, because Playwright writes those
-  archives before they can be scrubbed. A `storageStatePath` given to
-  `session_start` or `plan_run` must resolve inside the server working directory.
-- Run records keep the executed operations, flow definitions, and assertion
-  definitions (not just results), so `plan_save({ fromRunRecord })` rebuilds a plan
-  that checks the same conditions; rebuilt plans only allowlist origins reached by
-  approved top-level navigations.
-- Plans, run records, and evidence are data stored outside the website repository.
-
-The server does not call an LLM; the host agent provides objectives, chooses
-operations, and interprets the returned facts and assertion results. Stdio is the
-only supported transport.
+During development, `npm start` starts the CLI from TypeScript. The
+`@earendil-works/pi-tui` terminal UI library is MIT-licensed; see its
+[upstream repository](https://github.com/earendil-works/pi/tree/main/packages/tui)
+for its license and source.
 
 ## License
 

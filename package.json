@@ -1,10 +1,10 @@
 {
   "name": "phloem-ai",
   "version": "0.1.5",
-  "description": "A stdio MCP server that gives coding agents measured Playwright browser tools",
+  "description": "A terminal web-testing agent with deterministic Playwright plan replay",
   "main": "dist/index.js",
   "engines": {
-    "node": ">=20.17"
+    "node": ">=22.19"
   },
   "type": "module",
   "scripts": {
@@ -20,18 +20,17 @@
     "url": "git+https://github.com/Phloem-AI/Phloem-Core.git"
   },
   "keywords": [
-    "mcp",
+    "cli",
+    "tui",
     "playwright",
     "browser-testing"
   ],
   "author": "Qasim-Hassan",
   "license": "Apache-2.0",
   "dependencies": {
-    "@hono/node-server": "^2.1.6",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@earendil-works/pi-tui": "1.7.0",
     "axe-core": "^4.14.0",
     "fflate": "^0.8.3",
-    "hono": ">=4.13.16",
     "playwright": "^1.64.1",
     "zod": "^4.6.6"
   },
