@@ -6,6 +6,28 @@ const MAX_TOOL_ROUNDS = 24
 const MAX_TOOL_CALLS = 24
 const MAX_TOOL_RESULT_CHARACTERS = 24_000
 const MAX_HISTORY_MESSAGES = 50
+const TOOL_ROUTER_NAME = 'phloem'
+const availableTools = getCliTools()
+const availableToolNames = new Set(availableTools.map(({ name }) => name))
+const TOOL_ROUTER = {
+  type: 'function',
+  function: {
+    name: TOOL_ROUTER_NAME,
+    description: [
+      'Route one Phloem action. Set tool to an action name and input to its arguments. Inputs are validated locally; use these signatures:',
+      ...availableTools.map(({ name, description }) => `${name}: ${description}`),
+    ].join('\n'),
+    parameters: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', enum: [...availableToolNames] },
+        input: { type: 'object', additionalProperties: true },
+      },
+      required: ['tool', 'input'],
+      additionalProperties: false,
+    },
+  },
+}
 
 export const SYSTEM_PROMPT = `You are Phloem, an end-to-end web application testing agent.
 
@@ -85,12 +107,20 @@ export async function runAgentTurn(
 
     for (const call of completion.toolCalls) {
       toolCallCount += 1
-      callbacks.onToolCall?.(call.function.name, redactToolArguments(call.function.arguments))
+      let toolName = call.function.name
+      let argumentsText = call.function.arguments
+      let callbackSent = false
       let result: unknown
       let isError = false
       try {
-        const parsedArguments: unknown = JSON.parse(call.function.arguments)
-        if (call.function.name === 'session_start' && isRecord(parsedArguments)) {
+        if (call.function.name !== TOOL_ROUTER_NAME) throw new Error('Groq returned an unknown Phloem tool call.')
+        const routedCall = parseRoutedToolCall(call.function.arguments)
+        toolName = routedCall.name
+        argumentsText = JSON.stringify(routedCall.input)
+        callbacks.onToolCall?.(toolName, redactToolArguments(argumentsText))
+        callbackSent = true
+        const parsedArguments = routedCall.input
+        if (toolName === 'session_start') {
           parsedArguments.sensitiveValues = [
             ...new Set([
               ...inheritedSensitiveValues,
@@ -100,7 +130,7 @@ export async function runAgentTurn(
             ]),
           ].slice(0, 50)
         }
-        result = await invokeCliTool(call.function.name, parsedArguments)
+        result = await invokeCliTool(toolName, parsedArguments)
       } catch (error) {
         isError = true
         result = {
@@ -108,7 +138,8 @@ export async function runAgentTurn(
           reason: error instanceof Error ? error.message : 'An unexpected tool error occurred.',
         }
       }
-      callbacks.onToolResult?.(call.function.name, result, isError)
+      if (!callbackSent) callbacks.onToolCall?.(toolName, redactToolArguments(argumentsText))
+      callbacks.onToolResult?.(toolName, result, isError)
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
@@ -159,6 +190,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function parseRoutedToolCall(value: string): { name: string; input: Record<string, unknown> } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch (error) {
+    throw new Error('Groq returned invalid Phloem tool arguments.', { cause: error })
+  }
+  if (
+    !isRecord(parsed) ||
+    typeof parsed.tool !== 'string' ||
+    !availableToolNames.has(parsed.tool) ||
+    !isRecord(parsed.input)
+  ) {
+    throw new Error('Groq must provide a known Phloem tool name and an input object.')
+  }
+  return { name: parsed.tool, input: parsed.input }
+}
+
 async function requestCompletion(
   messages: ChatMessage[],
   options: {
@@ -179,14 +228,7 @@ async function requestCompletion(
     body: JSON.stringify({
       model: options.model,
       messages,
-      tools: getCliTools().map((tool) => ({
-        type: 'function',
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parameters,
-        },
-      })),
+      tools: [TOOL_ROUTER],
       tool_choice: 'auto',
       stream: true,
       max_tokens: 8192,

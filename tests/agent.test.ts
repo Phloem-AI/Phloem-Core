@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import test from 'node:test'
-import { runAgentTurn, type ChatMessage } from '../src/cli/agent.js'
+import { runAgentTurn, SYSTEM_PROMPT, type ChatMessage } from '../src/cli/agent.js'
 
 function responseWithEvents(events: string[]): Response {
   const encoder = new TextEncoder()
@@ -37,6 +37,25 @@ test('agent parses streamed Groq text across CRLF event boundaries', async (cont
   assert.equal(messages.at(-1)?.role, 'assistant')
 })
 
+test('first Groq request stays below 4 KiB with the compact tool router', async (context) => {
+  let requestBody = ''
+  context.mock.method(globalThis, 'fetch', async (_input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]) => {
+    requestBody = String(init?.body ?? '')
+    return responseWithEvents(['data: {"choices":[{"delta":{"content":"Ready."}}]}\n\n', 'data: [DONE]\n\n'])
+  })
+  const messages: ChatMessage[] = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user', content: 'Test this website.' },
+  ]
+
+  await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+
+  assert.ok(Buffer.byteLength(requestBody, 'utf8') <= 4_096)
+  const body = JSON.parse(requestBody) as { tools: Array<{ function: { name: string } }> }
+  assert.equal(body.tools.length, 1)
+  assert.equal(body.tools[0]?.function.name, 'phloem')
+})
+
 test('agent validates tool calls and appends tool results before continuing', async (context) => {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'phloem-agent-'))
   const previousDataDirectory = process.env.PHLOEM_DATA_DIR
@@ -47,10 +66,19 @@ test('agent validates tool calls and appends tool results before continuing', as
     rmSync(dataDirectory, { recursive: true, force: true })
   })
 
+  const routedArguments = JSON.stringify({ tool: 'plan_list', input: {} })
   const responses = [
     responseWithEvents([
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"plan_list","arguments":"{"}}]}}]}\r\n\r\n',
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}\r\n\r\n',
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{
+        index: 0,
+        id: 'call-1',
+        type: 'function',
+        function: { name: 'phloem', arguments: routedArguments.slice(0, 12) },
+      }] } }] })}\r\n\r\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{
+        index: 0,
+        function: { arguments: routedArguments.slice(12) },
+      }] } }] })}\r\n\r\n`,
       'data: [DONE]\r\n\r\n',
     ]),
     responseWithEvents([
@@ -94,7 +122,10 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
           index: 0,
           id: 'call-1',
           type: 'function',
-          function: { name: 'browser_act', arguments: JSON.stringify(toolArguments) },
+          function: {
+            name: 'phloem',
+            arguments: JSON.stringify({ tool: 'browser_act', input: toolArguments }),
+          },
         }],
       },
     }],
@@ -127,7 +158,7 @@ test('agent rejects oversized tool batches without leaving unresolved calls in h
     index,
     id: `call-${index}`,
     type: 'function',
-    function: { name: 'plan_list', arguments: '{}' },
+    function: { name: 'phloem', arguments: JSON.stringify({ tool: 'plan_list', input: {} }) },
   }))
   const chunk = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls } }] })}\r\n\r\n`
   context.mock.method(globalThis, 'fetch', async () => responseWithEvents([chunk, 'data: [DONE]\r\n\r\n']))
