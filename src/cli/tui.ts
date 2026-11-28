@@ -67,6 +67,10 @@ export async function runInteractiveTui(apiKey: string): Promise<void> {
   let closing = false
   let activeController: AbortController | undefined
   let reaper: NodeJS.Timeout | undefined
+  let resolveClosed: () => void = () => undefined
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve
+  })
 
   const addText = (text: string): Text => {
     const component = new Text(text, 1, 0)
@@ -87,6 +91,7 @@ export async function runInteractiveTui(apiKey: string): Promise<void> {
       await closeCliSessions()
     } finally {
       tui.stop()
+      resolveClosed()
     }
   }
 
@@ -207,19 +212,7 @@ export async function runInteractiveTui(apiKey: string): Promise<void> {
   reaper.unref()
 
   tui.start()
-  await new Promise<void>((resolve) => {
-    if (closing) {
-      resolve()
-      return
-    }
-    process.once('beforeExit', () => resolve())
-    const removeInputListener = tui.addInputListener((data) => {
-      if (!matchesKey(data, 'ctrl+c') || activeController || closing) return undefined
-      removeInputListener()
-      void close().finally(resolve)
-      return { consume: true }
-    })
-  })
+  await closed
 }
 
 function formatToolArguments(name: string, value: string): string {
