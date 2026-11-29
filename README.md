@@ -53,6 +53,11 @@ with confidential pages or production credentials. Saved plans may retain
 operation values; do not save credentials in a plan. Run records and evidence
 are redacted before they are retained.
 
+Agent requests retain up to 6,000 characters of conversation history by
+default. Recent tool results are kept while they fit; older results are
+summarized as needed. Set `PHLOEM_MAX_CONTEXT_CHARS` to adjust this input
+context budget. It is a character limit, not a token limit.
+
 ## CLI commands
 
 ```sh

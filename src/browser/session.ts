@@ -15,6 +15,15 @@ const MAX_OBSERVATION_WAIT_MS = 60_000
 const MAX_DOWNLOAD_READ_BYTES = 64 * 1024
 const MAX_UPLOAD_TOTAL_BYTES = 50 * 1024 * 1024
 
+/** Compact observations are designed to keep an agent request small (roughly <1k tokens). */
+const MAX_COMPACT_OBSERVATION_LENGTH = 2_000
+const COMPACT_SNAPSHOT_CHARS = 1_400
+const COMPACT_INTERACTIVE_CHARS = 700
+const COMPACT_DELTA_CHARS = 500
+const COMPACT_MAX_CHANGED_LINES = 20
+
+export type ObservationMode = 'full' | 'compact'
+
 export class BrowserOperationError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
@@ -83,6 +92,7 @@ export class BrowserSession {
   private readonly downloads = new Map<string, CapturedDownload>()
   private lastAriaSnapshot = ''
   private lastVisibleText = ''
+  private lastObservedUrl = ''
   private lastObservedFactIndex = 0
   private lastActionStatus: { ok: boolean; detail: string } | undefined
   private blockedNavigation: string | undefined
@@ -250,11 +260,12 @@ export class BrowserSession {
     return this.page
   }
 
-  async observe(waitMs = 0): Promise<string> {
+  async observe(waitMs = 0, options: { mode?: ObservationMode } = {}): Promise<string> {
     this.assertUsable()
     if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > MAX_OBSERVATION_WAIT_MS) {
       throw new BrowserOperationError(`Observation wait must be an integer between 0 and ${MAX_OBSERVATION_WAIT_MS} milliseconds.`)
     }
+    const compact = options.mode === 'compact'
 
     try {
       if (waitMs > 0) await this.page.waitForTimeout(waitMs)
@@ -262,17 +273,63 @@ export class BrowserSession {
       const [title, ariaTree, visibleText] = await Promise.all([
         this.page.title().catch(() => ''),
         this.page.locator('body').ariaSnapshot({ timeout: 5_000 }).catch(() => ''),
-        this.page.locator('body').innerText({ timeout: 5_000 }).catch(() => ''),
+        compact
+          ? Promise.resolve('')
+          : this.page.locator('body').innerText({ timeout: 5_000 }).catch(() => ''),
       ])
       const redactedAriaTree = this.redactInputValues(ariaTree)
       const redactedText = this.redactKnownValues(visibleText)
       const safeAriaTree = redactedAriaTree.slice(0, 18_000)
       const safeText = redactedText.slice(0, 8_000)
       const newFacts = this.factStore.since(this.lastObservedFactIndex)
+      const url = this.redactKnownValues(safePageUrl(this.page.url()))
+      const safeTitle = this.redactKnownValues(title).slice(0, 300)
+
+      if (compact) {
+        const changed = compactSnapshotDelta(this.lastAriaSnapshot, safeAriaTree)
+        const payload: Record<string, unknown> = {
+          url,
+          title: safeTitle,
+          ...(url !== this.lastObservedUrl
+            ? { snapshot: safeAriaTree.slice(0, COMPACT_SNAPSHOT_CHARS) }
+            : changed.added.length || changed.removed.length
+              ? {
+                  changed: {
+                    added: changed.added.slice(0, COMPACT_MAX_CHANGED_LINES),
+                    removed: changed.removed.slice(0, COMPACT_MAX_CHANGED_LINES),
+                  },
+                }
+              : { unchanged: true }),
+          interactive: interactiveLines(safeAriaTree, COMPACT_INTERACTIVE_CHARS),
+          actionStatus: this.lastActionStatus,
+          facts: this.factStore.digest(newFacts, { exemplars: 0 }),
+          truncated: {
+            snapshot: redactedAriaTree.length > COMPACT_SNAPSHOT_CHARS,
+            changed: changed.added.length > COMPACT_MAX_CHANGED_LINES || changed.removed.length > COMPACT_MAX_CHANGED_LINES,
+          },
+        }
+        this.lastAriaSnapshot = safeAriaTree
+        this.lastVisibleText = safeText
+        this.lastObservedUrl = url
+        this.lastObservedFactIndex = this.factStore.length
+        let serialized = JSON.stringify(payload)
+        if (serialized.length > MAX_COMPACT_OBSERVATION_LENGTH) {
+          if (typeof payload.snapshot === 'string') payload.snapshot = payload.snapshot.slice(0, 600)
+          if (Array.isArray(payload.interactive)) payload.interactive = payload.interactive.slice(0, 8)
+          if (isRecord(payload.changed)) {
+            const added = Array.isArray(payload.changed.added) ? payload.changed.added.slice(0, 10) : []
+            const removed = Array.isArray(payload.changed.removed) ? payload.changed.removed.slice(0, 10) : []
+            payload.changed = { added, removed }
+          }
+          serialized = JSON.stringify(payload)
+        }
+        return serialized
+      }
+
       const factDigest = this.factStore.digest(newFacts)
       const payload = {
-        url: this.redactKnownValues(safePageUrl(this.page.url())),
-        title: this.redactKnownValues(title).slice(0, 300),
+        url,
+        title: safeTitle,
         accessibleSnapshot: safeAriaTree.slice(0, 18_000),
         accessibleSnapshotDelta: snapshotDelta(this.lastAriaSnapshot, safeAriaTree),
         visibleText: safeText,
@@ -287,6 +344,7 @@ export class BrowserSession {
       }
       this.lastAriaSnapshot = safeAriaTree
       this.lastVisibleText = safeText
+      this.lastObservedUrl = url
       this.lastObservedFactIndex = this.factStore.length
       let serialized = JSON.stringify(payload)
       if (serialized.length > MAX_SNAPSHOT_LENGTH) {
@@ -766,6 +824,39 @@ function snapshotDelta(previous: string, current: string): string {
   const added = currentLines.filter((line) => !previousLines.has(line))
   const removed = previous.split('\n').filter((line) => line.length > 0 && !currentLines.includes(line))
   return JSON.stringify({ added: added.slice(0, 100), removed: removed.slice(0, 100) }).slice(0, 18_000)
+}
+
+function compactSnapshotDelta(previous: string, current: string): { added: string[]; removed: string[] } {
+  const previousLines = new Set(previous.split('\n'))
+  const currentLines = new Set(current.split('\n'))
+  return {
+    added: current.split('\n').filter((line) => line.trim().length > 0 && !previousLines.has(line)),
+    removed: previous.split('\n').filter((line) => line.trim().length > 0 && !currentLines.has(line)),
+  }
+}
+
+const INTERACTIVE_ROLE_PATTERN =
+  /^-\s+(?:button|link|textbox|searchbox|checkbox|radio|combobox|listbox|option|tab|menuitem|switch|spinbutton|slider|heading)\b/i
+
+/** Keep only actionable ARIA lines so the model can act without receiving the whole page. */
+function interactiveLines(snapshot: string, maxCharacters: number): string[] {
+  const lines: string[] = []
+  let used = 0
+  for (const line of snapshot.split('\n')) {
+    const trimmed = line.trim()
+    if (!INTERACTIVE_ROLE_PATTERN.test(trimmed)) continue
+    const text = trimmed.replace(/^-\s+/, '').replace(/\s+/g, ' ').slice(0, 120)
+    if (!text) continue
+    if (used + text.length + 1 > maxCharacters) break
+    lines.push(text)
+    used += text.length + 1
+    if (lines.length >= 15) break
+  }
+  return lines
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function textDelta(previous: string, current: string): string {

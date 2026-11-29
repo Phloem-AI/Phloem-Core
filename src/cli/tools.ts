@@ -191,7 +191,7 @@ const sessionStartSchema = z.object({
 const tools: CliTool[] = [
   defineTool(
     'session_start',
-    'Open Chromium at an HTTP(S) URL and return a redacted first snapshot. Args: url; optional initialWaitMs, origins, viewport {width,height}, deviceName, workspace-relative storageStatePath, sensitiveValues.',
+    'Open a browser session. Args: url; optional initialWaitMs, origins, viewport, deviceName, storageStatePath, sensitiveValues.',
     sessionStartSchema,
     async (args) => {
       const managed = await sessions.start({
@@ -206,7 +206,7 @@ const tools: CliTool[] = [
         return {
           sessionId: managed.id,
           startedAt: managed.startedAt,
-          observation: JSON.parse(await managed.browser.observe(args.initialWaitMs)) as unknown,
+          observation: JSON.parse(await managed.browser.observe(args.initialWaitMs, { mode: 'compact' })) as unknown,
         }
       } catch (error) {
         await sessions.end(managed.id).catch(() => undefined)
@@ -216,49 +216,51 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'observe',
-    'Return the current redacted page state and recent browser facts. Args: sessionId; optional waitMs (0-60000).',
+    'Observe the current page. Args: sessionId; optional waitMs (0-60000).',
     z.object({
       sessionId: z.string().uuid(),
       waitMs: z.number().int().min(0).max(MAX_OBSERVATION_WAIT_MS).default(DEFAULT_OBSERVATION_WAIT_MS),
     }).strict(),
     async ({ sessionId, waitMs }) => {
       const managed = await sessions.get(sessionId)
-      return JSON.parse(await managed.browser.observe(waitMs)) as unknown
+      return JSON.parse(await managed.browser.observe(waitMs, { mode: 'compact' })) as unknown
     },
   ),
   defineTool(
     'browser_act',
-    'Perform one allowlisted browser action; arbitrary code is unavailable. Args: sessionId, op. op: navigate {url}; goBack; click/check/uncheck {target:{role,name,exact?}}; fill {target,value}; select {target,value}; press {key}; scroll {direction,amount}; uploadFiles {label,files}; waitForVisible {target,timeoutMs}.',
+    'Run one allowlisted browser op. Args: sessionId, op. Ops: navigate{url}; goBack; click/check/uncheck{target:{role,name,exact?}}; fill{target,value}; select{target,value}; press{key}; scroll{direction,amount}; uploadFiles{label,files}; waitForVisible{target,timeoutMs}.',
     z.object({ sessionId: z.string().uuid(), op: BrowserOperationSchema }).strict(),
     async ({ sessionId, op }) => {
       const managed = await sessions.get(sessionId)
-      const factOffset = managed.browser.facts.length
       const purpose = describeOperation(op, 'executed')
       try {
         const detail = await managed.browser.execute(op)
         managed.history.push({ op, purpose, expect: [], succeeded: true })
-        return { ok: true, detail, facts: managed.browser.facts.digest(managed.browser.facts.since(factOffset)) }
+        const observation = await managed.browser
+          .observe(0, { mode: 'compact' })
+          .then((value) => JSON.parse(value) as unknown)
+          .catch(() => undefined)
+        return { ok: true, detail, ...(observation === undefined ? {} : { observation }) }
       } catch (error) {
         managed.history.push({ op, purpose, expect: [], succeeded: false })
         return {
           ok: false,
           reason: errorMessage(error),
           policyBlocked: error instanceof BrowserOperationError && /origin policy|Navigation target|subdomains/i.test(error.message),
-          suggestion: 'Inspect the current page and allowed origins, then choose a supported browser operation.',
-          facts: managed.browser.facts.digest(managed.browser.facts.since(factOffset)),
+          suggestion: 'Observe the current page and allowed origins, then choose a supported browser operation.',
         }
       }
     },
   ),
   defineTool(
     'download_list',
-    'List downloads in an active session; read needed files before ending it. Args: sessionId.',
+    'List downloads. Args: sessionId.',
     z.object({ sessionId: z.string().uuid() }).strict(),
     async ({ sessionId }) => ({ downloads: (await sessions.get(sessionId)).browser.listDownloads() }),
   ),
   defineTool(
     'download_read',
-    'Read a download in chunks (maxBytes up to 64 KiB); continue with nextOffset until null. Binary data is base64. Args: sessionId, downloadId; optional offset, maxBytes.',
+    'Read a download chunk. Args: sessionId, downloadId; optional offset, maxBytes. Binary is base64.',
     z.object({
       sessionId: z.string().uuid(),
       downloadId: z.string().uuid(),
@@ -270,7 +272,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'assert',
-    'Evaluate deterministic page and recorded-fact assertions. Args: sessionId, assertions. Types: urlMatches {pattern}, titleIncludes {text}, elementVisible/elementHidden {target}, textVisible {text}, elementState {target,state}, httpStatus {urlPattern,expect?,not?}, consoleErrorCount {max,pattern?}, pageErrorCount {max}.',
+    'Evaluate assertions. Args: sessionId, assertions. Types: urlMatches, titleIncludes, elementVisible/Hidden, textVisible, elementState, httpStatus, consoleErrorCount, pageErrorCount.',
     z.object({ sessionId: z.string().uuid(), assertions: z.array(AssertionSchema).min(1).max(50) }).strict(),
     async ({ sessionId, assertions }) => {
       const managed = await sessions.get(sessionId)
@@ -284,7 +286,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'plan_save',
-    'Save a reusable plan. Args: name and exactly one of sessionId, flows, fromRunRecord; optional source, startUrl, origins, globalAssertions. A flow is {id,steps:[{op,purpose,expect?}],preconditions?}.',
+    'Save a plan. Args: name; exactly one of sessionId, flows, fromRunRecord. flow:{id,steps:[{op,purpose,expect?}]}.',
     z.object({
       name: z.string().trim().min(1).max(120),
       sessionId: z.string().uuid().optional(),
@@ -374,13 +376,13 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'plan_list',
-    'List saved plans. Args: none.',
+    'List saved plans.',
     z.object({}).strict(),
-    async () => listPlans(),
+    async () => (await listPlans()).slice(0, 20),
   ),
   defineTool(
     'plan_run',
-    'Replay a saved plan deterministically, without a model; writes a run record and redacted evidence. Args: planName or planPath; optional storageStatePath, maxSteps, isolatedFlows, captureEvidence, sensitiveValues.',
+    'Replay a saved plan without a model. Args: planName or planPath; optional maxSteps, isolatedFlows, captureEvidence.',
     z.object({
       planPath: z.string().min(1).max(1000).optional(),
       planName: z.string().min(1).max(120).optional(),
@@ -417,13 +419,13 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'session_end',
-    'End a session, auto-save successful exploration, replay queued bugs, and return facts/evidence. Args: sessionId.',
+    'End a session; auto-save, replay queued bugs, return evidence. Args: sessionId.',
     z.object({ sessionId: z.string().uuid() }).strict(),
     async ({ sessionId }) => endSession(sessionId),
   ),
   defineTool(
     'bug_report',
-    'Queue a deterministic bug reproduction; session_end replays it and records video when safe. Args: sessionId, title, steps:[{op,purpose,expect?,expectedFailure?}].',
+    'Queue a bug reproduction; session_end replays it. Args: sessionId, title, steps:[{op,purpose,expect?,expectedFailure?}].',
     z.object({ sessionId: z.string().uuid(), ...BugReportSchema.shape }).strict(),
     async ({ sessionId, title, steps }) => {
       const managed = await sessions.get(sessionId)
@@ -435,7 +437,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'health_sweep',
-    'Summarize browser health, check same-origin resources, optionally run accessibility checks. Args: exactly one of sessionId or url; optional includeA11y, maxPages (1-50).',
+    'Check page health. Args: sessionId or url; optional includeA11y, maxPages (1-50).',
     z.object({
       sessionId: z.string().uuid().optional(),
       url: z.string().max(2048).optional(),
@@ -610,7 +612,7 @@ async function endSession(sessionId: string): Promise<unknown> {
     startedAt: managed.startedAt,
     endedAt: new Date().toISOString(),
     url: managed.browser.facts.redact(safeUrl(managed.browser.currentUrl)),
-    facts: managed.browser.facts.digest(managed.browser.facts.all()),
+    facts: managed.browser.facts.digest(managed.browser.facts.all(), { exemplars: 2 }),
     ...(planPath ? { savedPlanPath: planPath } : {}),
     ...(autoSaveError ? { autoSaveError } : {}),
     ...(closeError ? { closeError } : {}),
@@ -647,7 +649,7 @@ async function buildHealthReport(managed: ManagedSession, maxPages: number, incl
     failedRequests: facts.filter((fact) => fact.kind === 'requestfailed').length,
     httpStatuses: httpFacts.map((fact) => fact.kind === 'http'
       ? { method: fact.method, url: fact.url, status: fact.status }
-      : undefined).filter((fact) => fact !== undefined),
+      : undefined).filter((fact) => fact !== undefined).slice(-20),
     droppedFacts: managed.browser.facts.droppedCounts(),
     ttfbMs: startDocument?.kind === 'http' ? startDocument.ttfbMs : undefined,
     contentLengthBytes: httpFacts.reduce((sum, fact) => sum + (fact.kind === 'http' ? fact.bytes ?? 0 : 0), 0),
@@ -658,7 +660,7 @@ async function buildHealthReport(managed: ManagedSession, maxPages: number, incl
     sessionId: managed.id,
     url: managed.browser.facts.redact(safeUrl(page.url())),
     rollup,
-    sameOriginResourceChecks: resourceChecks,
+    sameOriginResourceChecks: resourceChecks.slice(0, 10),
     accessibility: includeA11y ? await runAccessibilityScan(page) : { status: 'not_requested' as const },
     persisted: false,
   }
@@ -702,10 +704,10 @@ async function runAccessibilityScan(page: import('playwright').Page): Promise<un
       const result = await axeApi.run()
       return {
         status: 'completed',
-        violations: result.violations.map(({ id, impact, description, nodes }) => ({
+        violations: result.violations.slice(0, 10).map(({ id, impact, description, nodes }) => ({
           id,
           impact,
-          description,
+          description: description.slice(0, 300),
           nodeCount: nodes.length,
         })),
       }

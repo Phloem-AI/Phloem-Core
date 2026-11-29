@@ -325,6 +325,49 @@ test('observe can wait for delayed SPA content before taking its snapshot', asyn
   }
 })
 
+test('compact observations stay small, omit visible text, and send deltas after the first snapshot', async (context) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' })
+    response.end(`<!doctype html><html><body>
+      <h1>Compact fixture</h1>
+      <button id="add">Add item</button>
+      <p id="status">Empty</p>
+      <div>${'long text '.repeat(500)}</div>
+      <script>document.querySelector('#add').addEventListener('click', () => { document.querySelector('#status').textContent = 'Added item' })</script>
+    </body></html>`)
+  })
+  const baseUrl = await listen(server)
+  context.after(() => close(server))
+  const startUrl = parseWebsiteUrl(baseUrl)
+  const session = await BrowserSession.open({ startUrl, navigationPolicy: createNavigationPolicy(startUrl) })
+  try {
+    const first = JSON.parse(await session.observe(0, { mode: 'compact' })) as {
+      snapshot?: string
+      interactive: string[]
+      unchanged?: boolean
+    }
+    assert.ok(JSON.stringify(first).length <= 2_000)
+    assert.equal('visibleText' in first, false)
+    assert.equal(typeof first.snapshot, 'string')
+    assert.ok(first.interactive.some((line) => line.includes('Add item')))
+
+    const second = JSON.parse(await session.observe(0, { mode: 'compact' })) as { snapshot?: string; unchanged?: boolean }
+    assert.equal(second.unchanged, true)
+    assert.equal('snapshot' in second, false)
+
+    await session.execute({ type: 'click', target: { role: 'button', name: 'Add item', exact: true } })
+    const third = JSON.parse(await session.observe(0, { mode: 'compact' })) as {
+      actionStatus?: { ok: boolean }
+      changed?: { added: string[] }
+    }
+    assert.equal(third.actionStatus?.ok, true)
+    assert.ok(third.changed?.added.join(' ').includes('Added item'))
+    assert.ok(JSON.stringify(third).length <= 2_000)
+  } finally {
+    await session.close()
+  }
+})
+
 test('a later dialog fact does not rewrite the preceding action result', async (context) => {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' })

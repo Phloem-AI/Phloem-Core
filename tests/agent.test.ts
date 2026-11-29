@@ -4,7 +4,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import test from 'node:test'
-import { runAgentTurn, SYSTEM_PROMPT, type ChatMessage } from '../src/cli/agent.js'
+import {
+  compactHistory,
+  MAX_COMPLETION_TOKENS,
+  MAX_CONTEXT_CHARACTERS,
+  MAX_TOOL_RESULT_CHARACTERS,
+  parseRateLimitWaitMs,
+  runAgentTurn,
+  serializeToolResult,
+  SYSTEM_PROMPT,
+  type ChatMessage,
+} from '../src/cli/agent.js'
 
 function responseWithEvents(events: string[]): Response {
   const encoder = new TextEncoder()
@@ -48,12 +58,23 @@ test('first Groq request stays below 4 KiB with the compact tool router', async 
     { role: 'user', content: 'Test this website.' },
   ]
 
-  await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+  await runAgentTurn(messages, { apiKey: 'test-key', model: 'qwen/qwen3.8-27b' })
 
   assert.ok(Buffer.byteLength(requestBody, 'utf8') <= 4_096)
-  const body = JSON.parse(requestBody) as { tools: Array<{ function: { name: string } }> }
+  const body = JSON.parse(requestBody) as {
+    tools: Array<{ function: { name: string } }>
+    max_completion_tokens?: number
+    reasoning_effort?: string
+    reasoning_format?: string
+    stream_options?: { include_usage?: boolean }
+  }
   assert.equal(body.tools.length, 1)
   assert.equal(body.tools[0]?.function.name, 'phloem')
+  assert.equal(body.max_completion_tokens, MAX_COMPLETION_TOKENS)
+  assert.ok(MAX_COMPLETION_TOKENS <= 1_024)
+  assert.equal(body.reasoning_effort, 'none')
+  assert.equal(body.reasoning_format, 'hidden')
+  assert.equal(body.stream_options?.include_usage, true)
 })
 
 test('agent validates tool calls and appends tool results before continuing', async (context) => {
@@ -151,6 +172,227 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
   assert.equal(displayedArguments.length, 1)
   assert.equal(displayedArguments[0]?.includes('do-not-display-this'), false)
   assert.equal(JSON.parse(displayedArguments[0]!).op.value, '[redacted]')
+})
+
+test('agent reports streamed token usage', async (context) => {
+  context.mock.method(globalThis, 'fetch', async () => responseWithEvents([
+    'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}\n\n',
+    'data: [DONE]\n\n',
+  ]))
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
+  let usage: unknown
+
+  const response = await runAgentTurn(messages, {
+    apiKey: 'test-key',
+    model: 'test-model',
+    callbacks: { onUsage: (value) => { usage = value } },
+  })
+
+  assert.equal(response, 'Hi')
+  assert.deepEqual(usage, { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 })
+})
+
+test('rate-limit waits are parsed from Groq error text and headers', () => {
+  const groqBody = JSON.stringify({
+    error: {
+      message:
+        'Rate limit reached for model `qwen/qwen3.8-27b` on output tokens per minute (OTPM): Limit 1000, Used 243, Requested 900. Please try again in 8.58s.',
+    },
+  })
+  assert.equal(parseRateLimitWaitMs(groqBody), 8_580)
+  assert.equal(parseRateLimitWaitMs('Please try again in 1m30s.'), 90_000)
+  assert.equal(parseRateLimitWaitMs('Please try again in 500ms.'), 500)
+  assert.equal(parseRateLimitWaitMs('no hint'), undefined)
+  assert.equal(parseRateLimitWaitMs('no hint', '7'), 7_000)
+})
+
+test('agent waits for the stated delay and retries a 429 once', async (context) => {
+  let calls = 0
+  let waitStartedAt = 0
+  let retryStartedAt = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    if (calls === 1) {
+      return new Response(JSON.stringify({
+        error: { message: 'Rate limit reached. Please try again in 0.01s.' },
+      }), { status: 429, headers: { 'content-type': 'application/json' } })
+    }
+    return responseWithEvents([
+      'data: {"choices":[{"delta":{"content":"Recovered"}}]}\n\n',
+      'data: [DONE]\n\n',
+    ])
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
+  const waits: Array<{ waitMs: number; attempt: number }> = []
+
+  const response = await runAgentTurn(messages, {
+    apiKey: 'test-key',
+    model: 'qwen/qwen3.8-27b',
+    callbacks: {
+      onRateLimitWait: (waitMs, attempt) => {
+        waits.push({ waitMs, attempt })
+        waitStartedAt = Date.now()
+      },
+    },
+  })
+
+  assert.equal(response, 'Recovered')
+  assert.equal(calls, 2)
+  retryStartedAt = Date.now()
+  assert.equal(waits.length, 1)
+  assert.equal(waits[0]?.attempt, 1)
+  assert.ok((waits[0]?.waitMs ?? 0) >= 250 && (waits[0]?.waitMs ?? 0) < 1_000)
+  assert.ok(retryStartedAt - waitStartedAt >= (waits[0]?.waitMs ?? 0) - 25)
+})
+
+test('agent exits after the single rate-limit retry also fails', async (context) => {
+  let calls = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    return new Response(JSON.stringify({
+      error: { message: 'Rate limit reached. Please try again in 0s.' },
+    }), { status: 429, headers: { 'content-type': 'application/json' } })
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
+  let waits = 0
+
+  await assert.rejects(
+    runAgentTurn(messages, {
+      apiKey: 'test-key',
+      model: 'qwen/qwen3.8-27b',
+      callbacks: { onRateLimitWait: () => { waits += 1 } },
+    }),
+    /HTTP 429/,
+  )
+  assert.equal(calls, 2)
+  assert.equal(waits, 1)
+})
+
+test('agent does not retry non-rate-limit HTTP errors', async (context) => {
+  let calls = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    return new Response('Request too large.', { status: 413 })
+  })
+
+  await assert.rejects(
+    runAgentTurn(
+      [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
+      { apiKey: 'test-key', model: 'qwen/qwen3.8-27b' },
+    ),
+    /HTTP 413/,
+  )
+  assert.equal(calls, 1)
+})
+
+test('agent cancellation interrupts the rate-limit wait without retrying', async (context) => {
+  const controller = new AbortController()
+  let calls = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    return new Response(JSON.stringify({
+      error: { message: 'Rate limit reached. Please try again in 10s.' },
+    }), { status: 429, headers: { 'content-type': 'application/json' } })
+  })
+
+  await assert.rejects(
+    runAgentTurn(
+      [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
+      {
+        apiKey: 'test-key',
+        model: 'qwen/qwen3.8-27b',
+        signal: controller.signal,
+        callbacks: { onRateLimitWait: () => controller.abort() },
+      },
+    ),
+    /abort/i,
+  )
+  assert.equal(calls, 1)
+})
+
+test('history compaction keeps requests small and preserves tool-call pairing', () => {
+  const messages: ChatMessage[] = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'test' },
+  ]
+  for (let index = 0; index < 10; index += 1) {
+    const id = `call-${index}`
+    messages.push({
+      role: 'assistant',
+      content: 'thinking '.repeat(50),
+      tool_calls: [{
+        id,
+        type: 'function',
+        function: { name: 'phloem', arguments: JSON.stringify({ tool: 'observe', input: { sessionId: 'x'.repeat(100) } }) },
+      }],
+    })
+    messages.push({
+      role: 'tool',
+      tool_call_id: id,
+      content: JSON.stringify({
+        url: `https://example.test/${index}`,
+        title: `Page ${index}`,
+        interactive: Array.from({ length: 40 }, (_, item) => `button "B${item}"`),
+        snapshot: 'x'.repeat(1_200),
+      }),
+    })
+  }
+
+  compactHistory(messages)
+
+  assert.ok(JSON.stringify(messages).length <= MAX_CONTEXT_CHARACTERS)
+  assert.ok(messages.some((message) => message.role === 'tool' && message.content.includes('"evicted":true')))
+  const latestResult = messages.find((message) => message.role === 'tool' && message.tool_call_id === 'call-9')
+  assert.ok(latestResult?.role === 'tool' && !latestResult.content.includes('"evicted":true'))
+  const toolIds = new Set(messages.flatMap((message) => (message.role === 'tool' ? [message.tool_call_id] : [])))
+  for (const message of messages) {
+    if (message.role !== 'assistant' || !message.tool_calls) continue
+    for (const call of message.tool_calls) assert.ok(toolIds.has(call.id), `missing tool result for ${call.id}`)
+  }
+})
+
+test('history compaction keeps recent tool results while they fit the context budget', () => {
+  const messages: ChatMessage[] = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'Check the page and report what changed.' },
+  ]
+  for (let index = 0; index < 3; index += 1) {
+    const id = `recent-${index}`
+    messages.push({
+      role: 'assistant',
+      content: null,
+      tool_calls: [{
+        id,
+        type: 'function',
+        function: { name: 'phloem', arguments: JSON.stringify({ tool: 'observe', input: { sessionId: 'session' } }) },
+      }],
+    })
+    messages.push({
+      role: 'tool',
+      tool_call_id: id,
+      content: JSON.stringify({ url: 'https://example.test', snapshot: `observation-${index} ${'page content '.repeat(20)}` }),
+    })
+  }
+
+  compactHistory(messages)
+
+  assert.ok(JSON.stringify(messages).length <= MAX_CONTEXT_CHARACTERS)
+  for (let index = 0; index < 3; index += 1) {
+    const result = messages.find((message) => message.role === 'tool' && message.tool_call_id === `recent-${index}`)
+    assert.ok(result?.role === 'tool' && !result.content.includes('"evicted":true'))
+  }
+})
+
+test('tool results are truncated structurally into valid JSON', () => {
+  const serialized = serializeToolResult({
+    url: 'https://example.test',
+    text: 'x'.repeat(5_000),
+    items: Array.from({ length: 100 }, (_, index) => index),
+  })
+
+  assert.ok(serialized.length <= MAX_TOOL_RESULT_CHARACTERS)
+  assert.equal(typeof JSON.parse(serialized), 'object')
 })
 
 test('agent rejects oversized tool batches without leaving unresolved calls in history', async (context) => {
