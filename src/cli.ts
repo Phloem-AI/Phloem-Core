@@ -203,6 +203,13 @@ async function runAgentCommand(args: string[]): Promise<number> {
         onUsage: (usage) => {
           if (parsed.json) process.stdout.write(JSON.stringify({ type: 'usage', ...usage }) + '\n')
         },
+        onRateLimitWait: (waitMs) => {
+          if (parsed.json) {
+            process.stdout.write(JSON.stringify({ type: 'rate_limit', waitMs }) + '\n')
+          } else {
+            process.stderr.write(`Groq rate limit reached; retrying in ${(waitMs / 1000).toFixed(1)}s.\n`)
+          }
+        },
       },
     })
     if (parsed.json) {

@@ -159,6 +159,11 @@ export async function runInteractiveTui(apiKey: string, model = getConfiguredMod
             if (input === undefined && output === undefined) return
             usageLabel = ` · ${input ?? '?'} in / ${output ?? '?'} out`
           },
+          onRateLimitWait: (waitMs) => {
+            const seconds = (waitMs / 1000).toFixed(1)
+            addText(`\u001b[33mGroq rate limit reached; retrying in ${seconds}s\u001b[0m\n`)
+            setStatus(`Rate limited · retrying in ${seconds}s…`)
+          },
         },
       })
       if (!responseContent && finalText) {

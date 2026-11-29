@@ -8,6 +8,10 @@ export const MAX_COMPLETION_TOKENS = readPositiveInt('PHLOEM_MAX_OUTPUT_TOKENS',
 export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', 2_400)
 export const MAX_TOOL_RESULT_CHARACTERS = readPositiveInt('PHLOEM_MAX_TOOL_RESULT_CHARS', 1_400)
 const KEEP_RECENT_TOOL_RESULTS = 1
+const MAX_RATE_LIMIT_RETRIES = 1
+const DEFAULT_RATE_LIMIT_WAIT_MS = 10_000
+const MAX_RATE_LIMIT_WAIT_MS = 120_000
+const RATE_LIMIT_WAIT_BUFFER_MS = 250
 const MAX_HISTORY_MESSAGES = 40
 const MAX_ASSISTANT_HISTORY_CHARACTERS = 400
 const MAX_ASSISTANT_TOOL_CONTENT_CHARACTERS = 160
@@ -93,6 +97,8 @@ export type AgentCallbacks = {
   onToolCall?: (name: string, argumentsText: string) => void
   onToolResult?: (name: string, result: unknown, isError: boolean) => void
   onUsage?: (usage: TokenUsage) => void
+  /** Called before sleeping for a Groq 429; `attempt` is 1 for the single retry. */
+  onRateLimitWait?: (waitMs: number, attempt: number) => void
 }
 
 export function getConfiguredModel(): string {
@@ -116,6 +122,7 @@ export async function runAgentTurn(
       model: activeModel,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(callbacks.onTextDelta ? { onTextDelta: callbacks.onTextDelta } : {}),
+      ...(callbacks.onRateLimitWait ? { onRateLimitWait: callbacks.onRateLimitWait } : {}),
     })
     if (completion.usage) callbacks.onUsage?.(completion.usage)
     if (completion.toolCalls.length === 0) {
@@ -427,6 +434,79 @@ function parseRoutedToolCall(value: string): { name: string; input: Record<strin
   return { name: parsed.tool, input: parsed.input }
 }
 
+async function fetchWithRateLimitRetry(
+  requestBody: string,
+  options: {
+    apiKey: string
+    signal?: AbortSignal
+    onRateLimitWait?: (waitMs: number, attempt: number) => void
+  },
+): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    const timeoutSignal = AbortSignal.timeout(120_000)
+    const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
+    const response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${options.apiKey}`,
+        'content-type': 'application/json',
+      },
+      body: requestBody,
+      signal,
+    })
+    if (response.ok) return response
+
+    const body = (await response.text()).slice(0, 2_000)
+    if (response.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+      const waitMs = rateLimitWaitMs(body, response.headers.get('retry-after'))
+      options.onRateLimitWait?.(waitMs, attempt + 1)
+      await waitForRetry(waitMs, options.signal)
+      continue
+    }
+    throw new Error(`Groq returned HTTP ${response.status}: ${body || response.statusText}`)
+  }
+}
+
+/** Parse the delay Groq asks for, preferring `Retry-After` and falling back to the error text. */
+export function parseRateLimitWaitMs(body: string, retryAfterHeader?: string | null): number | undefined {
+  if (retryAfterHeader) {
+    const seconds = Number.parseFloat(retryAfterHeader)
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000)
+    const date = Date.parse(retryAfterHeader)
+    if (Number.isFinite(date)) return Math.max(0, date - Date.now())
+  }
+  const millis = /try again in\s+(\d+(?:\.\d+)?)\s*ms\b/i.exec(body)
+  if (millis) return Math.ceil(Number.parseFloat(millis[1]!))
+  const seconds = /try again in\s+(?:(\d+(?:\.\d+)?)\s*m(?:in(?:ute)?s?)?\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)\b/i.exec(body)
+  if (!seconds) return undefined
+  const minutes = seconds[1] ? Number.parseFloat(seconds[1]) : 0
+  return Math.ceil((minutes * 60 + Number.parseFloat(seconds[2]!)) * 1000)
+}
+
+function rateLimitWaitMs(body: string, retryAfterHeader?: string | null): number {
+  const stated = parseRateLimitWaitMs(body, retryAfterHeader) ?? DEFAULT_RATE_LIMIT_WAIT_MS
+  return Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.max(0, stated) + RATE_LIMIT_WAIT_BUFFER_MS)
+}
+
+function waitForRetry(waitMs: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('Request aborted.'))
+      return
+    }
+    let timer: ReturnType<typeof setTimeout>
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal?.reason instanceof Error ? signal.reason : new Error('Request aborted.'))
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, waitMs)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 async function requestCompletion(
   messages: ChatMessage[],
   options: {
@@ -434,37 +514,25 @@ async function requestCompletion(
     model: string
     signal?: AbortSignal
     onTextDelta?: (text: string) => void
+    onRateLimitWait?: (waitMs: number, attempt: number) => void
   },
 ): Promise<{ content: string | null; toolCalls: ToolCall[]; usage?: TokenUsage }> {
-  const timeoutSignal = AbortSignal.timeout(120_000)
-  const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
   const isQwen = /qwen/i.test(options.model)
-  const response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${options.apiKey}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: options.model,
-      messages,
-      tools: [TOOL_ROUTER],
-      tool_choice: 'auto',
-      stream: true,
-      max_completion_tokens: MAX_COMPLETION_TOKENS,
-      temperature: 0.2,
-      stream_options: { include_usage: true },
-      ...(isQwen
-        ? { reasoning_effort: 'none', reasoning_format: 'hidden' }
-        : {}),
-    }),
-    signal,
+  const requestBody = JSON.stringify({
+    model: options.model,
+    messages,
+    tools: [TOOL_ROUTER],
+    tool_choice: 'auto',
+    stream: true,
+    max_completion_tokens: MAX_COMPLETION_TOKENS,
+    temperature: 0.2,
+    stream_options: { include_usage: true },
+    ...(isQwen
+      ? { reasoning_effort: 'none', reasoning_format: 'hidden' }
+      : {}),
   })
+  const response = await fetchWithRateLimitRetry(requestBody, options)
 
-  if (!response.ok) {
-    const body = (await response.text()).slice(0, 2_000)
-    throw new Error(`Groq returned HTTP ${response.status}: ${body || response.statusText}`)
-  }
   if (!response.body) throw new Error('Groq returned an empty streaming response.')
 
   const reader = response.body.getReader()
