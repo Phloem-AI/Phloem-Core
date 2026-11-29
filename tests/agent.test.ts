@@ -193,6 +193,124 @@ test('agent reports streamed token usage', async (context) => {
   assert.deepEqual(usage, { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 })
 })
 
+test('rate-limit waits are parsed from Groq error text and headers', () => {
+  const groqBody = JSON.stringify({
+    error: {
+      message:
+        'Rate limit reached for model `qwen/qwen3.8-27b` on output tokens per minute (OTPM): Limit 1000, Used 243, Requested 900. Please try again in 8.58s.',
+    },
+  })
+  assert.equal(parseRateLimitWaitMs(groqBody), 8_580)
+  assert.equal(parseRateLimitWaitMs('Please try again in 1m30s.'), 90_000)
+  assert.equal(parseRateLimitWaitMs('Please try again in 500ms.'), 500)
+  assert.equal(parseRateLimitWaitMs('no hint'), undefined)
+  assert.equal(parseRateLimitWaitMs('no hint', '7'), 7_000)
+})
+
+test('agent waits for the stated delay and retries a 429 once', async (context) => {
+  let calls = 0
+  let waitStartedAt = 0
+  let retryStartedAt = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    if (calls === 1) {
+      return new Response(JSON.stringify({
+        error: { message: 'Rate limit reached. Please try again in 0.01s.' },
+      }), { status: 429, headers: { 'content-type': 'application/json' } })
+    }
+    return responseWithEvents([
+      'data: {"choices":[{"delta":{"content":"Recovered"}}]}\n\n',
+      'data: [DONE]\n\n',
+    ])
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
+  const waits: Array<{ waitMs: number; attempt: number }> = []
+
+  const response = await runAgentTurn(messages, {
+    apiKey: 'test-key',
+    model: 'qwen/qwen3.8-27b',
+    callbacks: {
+      onRateLimitWait: (waitMs, attempt) => {
+        waits.push({ waitMs, attempt })
+        waitStartedAt = Date.now()
+      },
+    },
+  })
+
+  assert.equal(response, 'Recovered')
+  assert.equal(calls, 2)
+  retryStartedAt = Date.now()
+  assert.equal(waits.length, 1)
+  assert.equal(waits[0]?.attempt, 1)
+  assert.ok((waits[0]?.waitMs ?? 0) >= 250 && (waits[0]?.waitMs ?? 0) < 1_000)
+  assert.ok(retryStartedAt - waitStartedAt >= (waits[0]?.waitMs ?? 0) - 25)
+})
+
+test('agent exits after the single rate-limit retry also fails', async (context) => {
+  let calls = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    return new Response(JSON.stringify({
+      error: { message: 'Rate limit reached. Please try again in 0s.' },
+    }), { status: 429, headers: { 'content-type': 'application/json' } })
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
+  let waits = 0
+
+  await assert.rejects(
+    runAgentTurn(messages, {
+      apiKey: 'test-key',
+      model: 'qwen/qwen3.8-27b',
+      callbacks: { onRateLimitWait: () => { waits += 1 } },
+    }),
+    /HTTP 429/,
+  )
+  assert.equal(calls, 2)
+  assert.equal(waits, 1)
+})
+
+test('agent does not retry non-rate-limit HTTP errors', async (context) => {
+  let calls = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    return new Response('Request too large.', { status: 413 })
+  })
+
+  await assert.rejects(
+    runAgentTurn(
+      [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
+      { apiKey: 'test-key', model: 'qwen/qwen3.8-27b' },
+    ),
+    /HTTP 413/,
+  )
+  assert.equal(calls, 1)
+})
+
+test('agent cancellation interrupts the rate-limit wait without retrying', async (context) => {
+  const controller = new AbortController()
+  let calls = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    return new Response(JSON.stringify({
+      error: { message: 'Rate limit reached. Please try again in 10s.' },
+    }), { status: 429, headers: { 'content-type': 'application/json' } })
+  })
+
+  await assert.rejects(
+    runAgentTurn(
+      [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
+      {
+        apiKey: 'test-key',
+        model: 'qwen/qwen3.8-27b',
+        signal: controller.signal,
+        callbacks: { onRateLimitWait: () => controller.abort() },
+      },
+    ),
+    /abort/i,
+  )
+  assert.equal(calls, 1)
+})
+
 test('history compaction keeps requests small and preserves tool-call pairing', () => {
   const messages: ChatMessage[] = [
     { role: 'system', content: 'system' },
