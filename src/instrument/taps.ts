@@ -85,7 +85,7 @@ export class FactStore {
     return { ...this.dropped }
   }
 
-  digest(facts: readonly BrowserFact[]): {
+  digest(facts: readonly BrowserFact[], options: { exemplars?: number } = {}): {
     counts: FactCounts
     exemplars: BrowserFact[]
     droppedSessionTotal: FactCounts
@@ -99,9 +99,10 @@ export class FactStore {
       lifecycle: 0,
     }
     for (const fact of facts) counts[fact.kind] += 1
+    const exemplarLimit = Math.max(0, options.exemplars ?? 4)
     return {
       counts,
-      exemplars: facts.slice(0, 4).map((fact) => ({ ...fact })),
+      exemplars: facts.slice(0, exemplarLimit).map((fact) => ({ ...fact })),
       droppedSessionTotal: this.droppedCounts(),
     }
   }
