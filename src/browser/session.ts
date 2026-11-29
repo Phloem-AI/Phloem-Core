@@ -273,7 +273,9 @@ export class BrowserSession {
       const [title, ariaTree, visibleText] = await Promise.all([
         this.page.title().catch(() => ''),
         this.page.locator('body').ariaSnapshot({ timeout: 5_000 }).catch(() => ''),
-        this.page.locator('body').innerText({ timeout: 5_000 }).catch(() => ''),
+        compact
+          ? Promise.resolve('')
+          : this.page.locator('body').innerText({ timeout: 5_000 }).catch(() => ''),
       ])
       const redactedAriaTree = this.redactInputValues(ariaTree)
       const redactedText = this.redactKnownValues(visibleText)
@@ -288,16 +290,17 @@ export class BrowserSession {
         const payload: Record<string, unknown> = {
           url,
           title: safeTitle,
-          ...(url !== this.lastObservedUrl ? { snapshot: safeAriaTree.slice(0, COMPACT_SNAPSHOT_CHARS) } : {}),
+          ...(url !== this.lastObservedUrl
+            ? { snapshot: safeAriaTree.slice(0, COMPACT_SNAPSHOT_CHARS) }
+            : changed.added.length || changed.removed.length
+              ? {
+                  changed: {
+                    added: changed.added.slice(0, COMPACT_MAX_CHANGED_LINES),
+                    removed: changed.removed.slice(0, COMPACT_MAX_CHANGED_LINES),
+                  },
+                }
+              : { unchanged: true }),
           interactive: interactiveLines(safeAriaTree, COMPACT_INTERACTIVE_CHARS),
-          ...(changed.added.length || changed.removed.length
-            ? {
-                changed: {
-                  added: changed.added.slice(0, COMPACT_MAX_CHANGED_LINES),
-                  removed: changed.removed.slice(0, COMPACT_MAX_CHANGED_LINES),
-                },
-              }
-            : { unchanged: true }),
           actionStatus: this.lastActionStatus,
           facts: this.factStore.digest(newFacts, { exemplars: 0 }),
           truncated: {

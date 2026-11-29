@@ -4,7 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import test from 'node:test'
-import { runAgentTurn, SYSTEM_PROMPT, type ChatMessage } from '../src/cli/agent.js'
+import {
+  compactHistory,
+  MAX_COMPLETION_TOKENS,
+  MAX_CONTEXT_CHARACTERS,
+  MAX_TOOL_RESULT_CHARACTERS,
+  runAgentTurn,
+  serializeToolResult,
+  SYSTEM_PROMPT,
+  type ChatMessage,
+} from '../src/cli/agent.js'
 
 function responseWithEvents(events: string[]): Response {
   const encoder = new TextEncoder()
@@ -48,12 +57,23 @@ test('first Groq request stays below 4 KiB with the compact tool router', async 
     { role: 'user', content: 'Test this website.' },
   ]
 
-  await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+  await runAgentTurn(messages, { apiKey: 'test-key', model: 'qwen/qwen3.8-27b' })
 
   assert.ok(Buffer.byteLength(requestBody, 'utf8') <= 4_096)
-  const body = JSON.parse(requestBody) as { tools: Array<{ function: { name: string } }> }
+  const body = JSON.parse(requestBody) as {
+    tools: Array<{ function: { name: string } }>
+    max_completion_tokens?: number
+    reasoning_effort?: string
+    reasoning_format?: string
+    stream_options?: { include_usage?: boolean }
+  }
   assert.equal(body.tools.length, 1)
   assert.equal(body.tools[0]?.function.name, 'phloem')
+  assert.equal(body.max_completion_tokens, MAX_COMPLETION_TOKENS)
+  assert.ok(MAX_COMPLETION_TOKENS <= 1_024)
+  assert.equal(body.reasoning_effort, 'none')
+  assert.equal(body.reasoning_format, 'hidden')
+  assert.equal(body.stream_options?.include_usage, true)
 })
 
 test('agent validates tool calls and appends tool results before continuing', async (context) => {
@@ -151,6 +171,75 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
   assert.equal(displayedArguments.length, 1)
   assert.equal(displayedArguments[0]?.includes('do-not-display-this'), false)
   assert.equal(JSON.parse(displayedArguments[0]!).op.value, '[redacted]')
+})
+
+test('agent reports streamed token usage', async (context) => {
+  context.mock.method(globalThis, 'fetch', async () => responseWithEvents([
+    'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}\n\n',
+    'data: [DONE]\n\n',
+  ]))
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
+  let usage: unknown
+
+  const response = await runAgentTurn(messages, {
+    apiKey: 'test-key',
+    model: 'test-model',
+    callbacks: { onUsage: (value) => { usage = value } },
+  })
+
+  assert.equal(response, 'Hi')
+  assert.deepEqual(usage, { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 })
+})
+
+test('history compaction keeps requests small and preserves tool-call pairing', () => {
+  const messages: ChatMessage[] = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'test' },
+  ]
+  for (let index = 0; index < 10; index += 1) {
+    const id = `call-${index}`
+    messages.push({
+      role: 'assistant',
+      content: 'thinking '.repeat(50),
+      tool_calls: [{
+        id,
+        type: 'function',
+        function: { name: 'phloem', arguments: JSON.stringify({ tool: 'observe', input: { sessionId: 'x'.repeat(100) } }) },
+      }],
+    })
+    messages.push({
+      role: 'tool',
+      tool_call_id: id,
+      content: JSON.stringify({
+        url: `https://example.test/${index}`,
+        title: `Page ${index}`,
+        interactive: Array.from({ length: 40 }, (_, item) => `button "B${item}"`),
+        snapshot: 'x'.repeat(1_200),
+      }),
+    })
+  }
+
+  compactHistory(messages)
+
+  assert.ok(JSON.stringify(messages).length <= MAX_CONTEXT_CHARACTERS)
+  assert.ok(messages.some((message) => message.role === 'tool' && message.content.includes('"evicted":true')))
+  const toolIds = new Set(messages.flatMap((message) => (message.role === 'tool' ? [message.tool_call_id] : [])))
+  for (const message of messages) {
+    if (message.role !== 'assistant' || !message.tool_calls) continue
+    for (const call of message.tool_calls) assert.ok(toolIds.has(call.id), `missing tool result for ${call.id}`)
+  }
+})
+
+test('tool results are truncated structurally into valid JSON', () => {
+  const serialized = serializeToolResult({
+    url: 'https://example.test',
+    text: 'x'.repeat(5_000),
+    items: Array.from({ length: 100 }, (_, index) => index),
+  })
+
+  assert.ok(serialized.length <= MAX_TOOL_RESULT_CHARACTERS)
+  assert.equal(typeof JSON.parse(serialized), 'object')
 })
 
 test('agent rejects oversized tool batches without leaving unresolved calls in history', async (context) => {

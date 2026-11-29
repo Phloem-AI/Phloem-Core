@@ -200,6 +200,9 @@ async function runAgentCommand(args: string[]): Promise<number> {
         onToolResult: (name, result, isError) => {
           if (parsed.json) process.stdout.write(JSON.stringify({ type: 'tool_result', name, result, isError }) + '\n')
         },
+        onUsage: (usage) => {
+          if (parsed.json) process.stdout.write(JSON.stringify({ type: 'usage', ...usage }) + '\n')
+        },
       },
     })
     if (parsed.json) {
