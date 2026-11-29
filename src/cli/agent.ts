@@ -5,9 +5,8 @@ const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
 const MAX_TOOL_ROUNDS = 24
 const MAX_TOOL_CALLS = 24
 export const MAX_COMPLETION_TOKENS = readPositiveInt('PHLOEM_MAX_OUTPUT_TOKENS', 900)
-export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', 2_400)
+export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', 6_000)
 export const MAX_TOOL_RESULT_CHARACTERS = readPositiveInt('PHLOEM_MAX_TOOL_RESULT_CHARS', 1_400)
-const KEEP_RECENT_TOOL_RESULTS = 1
 const MAX_RATE_LIMIT_RETRIES = 1
 const DEFAULT_RATE_LIMIT_WAIT_MS = 10_000
 const MAX_RATE_LIMIT_WAIT_MS = 120_000
@@ -200,9 +199,8 @@ function trimHistory(messages: ChatMessage[]): void {
 }
 
 /**
- * Keep the request inside a small character budget. Tool results are replaced
- * with one-line summaries instead of being removed, so every assistant
- * tool_call keeps its matching tool message and the API stays valid.
+ * Preserve tool results while they fit; summarize the oldest results only when
+ * the conversation exceeds its character budget.
  */
 export function compactHistory(messages: ChatMessage[]): void {
   const toolIndices = messages.flatMap((message, index) => (message.role === 'tool' ? [index] : []))
@@ -216,22 +214,6 @@ export function compactHistory(messages: ChatMessage[]): void {
     return true
   }
 
-  const live = toolIndices.filter((index) => {
-    const message = messages[index]
-    return message?.role === 'tool' && !isEvicted(message.content)
-  })
-  const latestAssistant = [...messages].reverse().find(
-    (message): message is Extract<ChatMessage, { role: 'assistant' }> =>
-      message.role === 'assistant' && Boolean(message.tool_calls?.length),
-  )
-  const currentToolIds = new Set(latestAssistant?.tool_calls?.map((call) => call.id) ?? [])
-  const keep = new Set<number>()
-  for (const index of live) {
-    const message = messages[index]
-    if (message?.role === 'tool' && currentToolIds.has(message.tool_call_id)) keep.add(index)
-  }
-  for (const index of live.slice(-KEEP_RECENT_TOOL_RESULTS)) keep.add(index)
-  for (const index of live) if (!keep.has(index)) evict(index)
   compactAssistantCalls(messages)
 
   while (messageCharacters(messages) > MAX_CONTEXT_CHARACTERS) {

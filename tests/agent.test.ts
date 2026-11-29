@@ -343,10 +343,44 @@ test('history compaction keeps requests small and preserves tool-call pairing', 
 
   assert.ok(JSON.stringify(messages).length <= MAX_CONTEXT_CHARACTERS)
   assert.ok(messages.some((message) => message.role === 'tool' && message.content.includes('"evicted":true')))
+  const latestResult = messages.find((message) => message.role === 'tool' && message.tool_call_id === 'call-9')
+  assert.ok(latestResult?.role === 'tool' && !latestResult.content.includes('"evicted":true'))
   const toolIds = new Set(messages.flatMap((message) => (message.role === 'tool' ? [message.tool_call_id] : [])))
   for (const message of messages) {
     if (message.role !== 'assistant' || !message.tool_calls) continue
     for (const call of message.tool_calls) assert.ok(toolIds.has(call.id), `missing tool result for ${call.id}`)
+  }
+})
+
+test('history compaction keeps recent tool results while they fit the context budget', () => {
+  const messages: ChatMessage[] = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'Check the page and report what changed.' },
+  ]
+  for (let index = 0; index < 3; index += 1) {
+    const id = `recent-${index}`
+    messages.push({
+      role: 'assistant',
+      content: null,
+      tool_calls: [{
+        id,
+        type: 'function',
+        function: { name: 'phloem', arguments: JSON.stringify({ tool: 'observe', input: { sessionId: 'session' } }) },
+      }],
+    })
+    messages.push({
+      role: 'tool',
+      tool_call_id: id,
+      content: JSON.stringify({ url: 'https://example.test', snapshot: `observation-${index} ${'page content '.repeat(20)}` }),
+    })
+  }
+
+  compactHistory(messages)
+
+  assert.ok(JSON.stringify(messages).length <= MAX_CONTEXT_CHARACTERS)
+  for (let index = 0; index < 3; index += 1) {
+    const result = messages.find((message) => message.role === 'tool' && message.tool_call_id === `recent-${index}`)
+    assert.ok(result?.role === 'tool' && !result.content.includes('"evicted":true'))
   }
 })
 
