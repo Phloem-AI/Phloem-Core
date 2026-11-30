@@ -1,6 +1,14 @@
 import { runSavedPlan } from './plans/run-saved-plan.js'
 import { listPlans } from './artifacts/store.js'
 import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } from './cli/agent.js'
+import {
+  clearStoredSession,
+  createSupabaseClient,
+  getAccessToken,
+  getHostedApiUrl,
+  promptForLine,
+  promptForSecret,
+} from './cli/auth.js'
 import { runInteractiveTui } from './cli/tui.js'
 import { closeCliSessions } from './cli/tools.js'
 
@@ -13,7 +21,10 @@ Usage:
   phloem-ai run <plan-name|path>    Replay a saved test plan
 
 Agent options:
-  --model <id>             Groq model (default: qwen/qwen3.8-27b)
+  login [email]            Sign in with Supabase email/password
+  signup [email]           Create a Supabase account and sign in
+  logout                   Remove the saved local session
+  --model <id>             Hosted model (default: qwen/qwen3.8-27b)
   --print, -p <prompt>      Run one agent request and print the response
   --json                   Emit JSONL events for a non-interactive run
 
@@ -27,9 +38,11 @@ Plan replay options:
   --json                   Print a machine-readable JSON result
   -h, --help               Show this help
 
-Set GROQ_API_KEY for interactive agent use. Set PHLOEM_GROQ_MODEL to override
-the default model. Plans, run records, and evidence use the Phloem data directory;
-set PHLOEM_DATA_DIR to select a directory (it must be an absolute path).
+Set PHLOEM_SUPABASE_URL and PHLOEM_SUPABASE_PUBLISHABLE_KEY for authentication,
+and PHLOEM_API_URL to the hosted OpenAI-compatible chat-completions URL.
+Set PHLOEM_MODEL or pass --model to select a model. Plans, run records, and
+evidence use the Phloem data directory; set PHLOEM_DATA_DIR to select a directory
+(it must be an absolute path).
 `
 
 type ParsedRunOptions = {
@@ -83,6 +96,9 @@ export async function runCli(args = process.argv.slice(2)): Promise<number> {
   }
   if (args[0] === 'run') {
     return runPlanCommand(args.slice(1))
+  }
+  if (args[0] === 'login' || args[0] === 'signup' || args[0] === 'logout') {
+    return runAuthCommand(args[0], args.slice(1))
   }
   if (args[0] !== undefined && args[0] !== 'explore' && args[0] !== '--model' && args[0] !== '--print' && args[0] !== '-p' && args[0] !== '--json') {
     process.stderr.write(`Unknown command "${args[0]}".\n\n${HELP}`)
@@ -155,15 +171,21 @@ async function runAgentCommand(args: string[]): Promise<number> {
     process.stderr.write(`${parsed.error}\n\n${HELP}`)
     return 2
   }
-  const apiKey = process.env.GROQ_API_KEY?.trim()
-  if (!apiKey) {
-    process.stderr.write('GROQ_API_KEY is required for Phloem exploration. Set it in your environment and retry.\n')
+  let apiUrl: string
+  let authClient: ReturnType<typeof createSupabaseClient>
+  try {
+    apiUrl = getHostedApiUrl()
+    authClient = createSupabaseClient()
+    await getAccessToken(authClient)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'An unexpected authentication error occurred.'
+    process.stderr.write(`Phloem authentication/configuration failed: ${message}\n`)
     return 2
   }
 
   if (!parsed.print) {
     try {
-      await runInteractiveTui(apiKey, parsed.model)
+      await runInteractiveTui(apiUrl, () => getAccessToken(authClient), parsed.model)
       return 0
     } catch (error) {
       const message = error instanceof Error ? error.message : 'An unexpected startup error occurred.'
@@ -184,7 +206,8 @@ async function runAgentCommand(args: string[]): Promise<number> {
   ]
   try {
     const response = await runAgentTurn(messages, {
-      apiKey,
+      apiUrl,
+      getAccessToken: () => getAccessToken(authClient),
       model: parsed.model,
       callbacks: {
         onTextDelta: (delta) => {
@@ -207,7 +230,7 @@ async function runAgentCommand(args: string[]): Promise<number> {
           if (parsed.json) {
             process.stdout.write(JSON.stringify({ type: 'rate_limit', waitMs }) + '\n')
           } else {
-            process.stderr.write(`Groq rate limit reached; retrying in ${(waitMs / 1000).toFixed(1)}s.\n`)
+            process.stderr.write(`Hosted AI rate limit reached; retrying in ${(waitMs / 1000).toFixed(1)}s.\n`)
           }
         },
       },
@@ -226,6 +249,58 @@ async function runAgentCommand(args: string[]): Promise<number> {
     await closeCliSessions().catch((error: unknown) => {
       process.stderr.write(`Phloem session cleanup failed: ${error instanceof Error ? error.message : 'unknown error'}\n`)
     })
+  }
+}
+
+async function runAuthCommand(command: 'login' | 'signup' | 'logout', args: string[]): Promise<number> {
+  if (command === 'logout') {
+    if (args.length > 0) {
+      process.stderr.write('Usage: phloem-ai logout\n')
+      return 2
+    }
+    try {
+      await clearStoredSession()
+      process.stdout.write('Signed out. The locally saved Supabase session was removed.\n')
+      return 0
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'An unexpected credential-storage error occurred.'
+      process.stderr.write(`Phloem logout failed: ${message}\n`)
+      return 2
+    }
+  }
+  if (args.length > 1) {
+    process.stderr.write(`Usage: phloem-ai ${command} [email]\n`)
+    return 2
+  }
+
+  try {
+    const client = createSupabaseClient()
+    const email = args[0] ?? await promptForLine('Email: ')
+    if (!email) throw new Error('An email address is required.')
+    const password = await promptForSecret('Password: ')
+    if (!password) throw new Error('A password is required.')
+
+    if (command === 'signup') {
+      const confirmation = await promptForSecret('Confirm password: ')
+      if (password !== confirmation) throw new Error('The passwords do not match.')
+      const { data, error } = await client.auth.signUp({ email, password })
+      if (error) throw new Error(`Supabase sign-up failed: ${error.message}`, { cause: error })
+      if (!data.session) {
+        process.stdout.write('Account created. Check your email to confirm the address, then run `phloem-ai login`.\n')
+        return 0
+      }
+    } else {
+      const { data, error } = await client.auth.signInWithPassword({ email, password })
+      if (error) throw new Error(`Supabase sign-in failed: ${error.message}`, { cause: error })
+      if (!data.session) throw new Error('Supabase did not return a signed-in session.')
+    }
+
+    process.stdout.write(`Signed in as ${email}.\n`)
+    return 0
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'An unexpected authentication error occurred.'
+    process.stderr.write(`Phloem ${command} failed: ${message}\n`)
+    return 2
   }
 }
 
