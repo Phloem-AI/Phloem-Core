@@ -29,7 +29,12 @@ function responseWithEvents(events: string[]): Response {
   }))
 }
 
-test('agent parses streamed Groq text across CRLF event boundaries', async (context) => {
+const testRequestOptions = {
+  apiUrl: 'https://api.phloem.test/v1/chat/completions',
+  getAccessToken: async () => 'user-access-token',
+}
+
+test('agent parses streamed backend text across CRLF event boundaries', async (context) => {
   const chunks = [
     'data: {"choices":[{"delta":{"content":"Hello "}}]}\r\n\r\n',
     'data: {"choices":[{"delta":{"content":"Phloem"}}]}\r\n\r\n',
@@ -40,7 +45,7 @@ test('agent parses streamed Groq text across CRLF event boundaries', async (cont
   const deltas: string[] = []
 
   const response = await runAgentTurn(messages, {
-    apiKey: 'test-key',
+    ...testRequestOptions,
     model: 'test-model',
     callbacks: { onTextDelta: (delta) => deltas.push(delta) },
   })
@@ -50,10 +55,14 @@ test('agent parses streamed Groq text across CRLF event boundaries', async (cont
   assert.equal(messages.at(-1)?.role, 'assistant')
 })
 
-test('first Groq request stays below 4 KiB with the compact tool router', async (context) => {
+test('first hosted-backend request stays below 4 KiB and uses the user auth token', async (context) => {
   let requestBody = ''
-  context.mock.method(globalThis, 'fetch', async (_input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]) => {
+  let requestUrl = ''
+  let authorization = ''
+  context.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]) => {
+    requestUrl = String(input)
     requestBody = String(init?.body ?? '')
+    authorization = new Headers(init?.headers).get('authorization') ?? ''
     return responseWithEvents(['data: {"choices":[{"delta":{"content":"Ready."}}]}\n\n', 'data: [DONE]\n\n'])
   })
   const messages: ChatMessage[] = [
@@ -61,22 +70,20 @@ test('first Groq request stays below 4 KiB with the compact tool router', async 
     { role: 'user', content: 'Test this website.' },
   ]
 
-  await runAgentTurn(messages, { apiKey: 'test-key', model: 'qwen/qwen3.8-27b' })
+  await runAgentTurn(messages, { ...testRequestOptions, model: 'qwen/qwen3.8-27b' })
 
+  assert.equal(requestUrl, testRequestOptions.apiUrl)
+  assert.equal(authorization, 'Bearer user-access-token')
   assert.ok(Buffer.byteLength(requestBody, 'utf8') <= 4_096)
   const body = JSON.parse(requestBody) as {
     tools: Array<{ function: { name: string } }>
     max_completion_tokens?: number
-    reasoning_effort?: string
-    reasoning_format?: string
     stream_options?: { include_usage?: boolean }
   }
   assert.equal(body.tools.length, 1)
   assert.equal(body.tools[0]?.function.name, 'phloem')
   assert.equal(body.max_completion_tokens, MAX_COMPLETION_TOKENS)
   assert.ok(MAX_COMPLETION_TOKENS <= 1_024)
-  assert.equal(body.reasoning_effort, 'none')
-  assert.equal(body.reasoning_format, 'hidden')
   assert.equal(body.stream_options?.include_usage, true)
 })
 
@@ -119,7 +126,7 @@ test('agent validates tool calls and appends tool results before continuing', as
   const toolResults: unknown[] = []
 
   const response = await runAgentTurn(messages, {
-    apiKey: 'test-key',
+    ...testRequestOptions,
     model: 'test-model',
     callbacks: { onToolResult: (_name, result) => toolResults.push(result) },
   })
@@ -167,7 +174,7 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
   const displayedArguments: string[] = []
 
   await runAgentTurn(messages, {
-    apiKey: 'test-key',
+    ...testRequestOptions,
     model: 'test-model',
     callbacks: { onToolCall: (_name, args) => displayedArguments.push(args) },
   })
@@ -187,7 +194,7 @@ test('agent reports streamed token usage', async (context) => {
   let usage: unknown
 
   const response = await runAgentTurn(messages, {
-    apiKey: 'test-key',
+    ...testRequestOptions,
     model: 'test-model',
     callbacks: { onUsage: (value) => { usage = value } },
   })
@@ -196,14 +203,14 @@ test('agent reports streamed token usage', async (context) => {
   assert.deepEqual(usage, { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 })
 })
 
-test('rate-limit waits are parsed from Groq error text and headers', () => {
-  const groqBody = JSON.stringify({
+test('rate-limit waits are parsed from backend error text and headers', () => {
+  const errorBody = JSON.stringify({
     error: {
       message:
         'Rate limit reached for model `qwen/qwen3.8-27b` on output tokens per minute (OTPM): Limit 1000, Used 243, Requested 900. Please try again in 8.58s.',
     },
   })
-  assert.equal(parseRateLimitWaitMs(groqBody), 8_580)
+  assert.equal(parseRateLimitWaitMs(errorBody), 8_580)
   assert.equal(parseRateLimitWaitMs('Please try again in 1m30s.'), 90_000)
   assert.equal(parseRateLimitWaitMs('Please try again in 500ms.'), 500)
   assert.equal(parseRateLimitWaitMs('no hint'), undefined)
@@ -230,7 +237,7 @@ test('agent waits for the stated delay and retries a 429 once', async (context) 
   const waits: Array<{ waitMs: number; attempt: number }> = []
 
   const response = await runAgentTurn(messages, {
-    apiKey: 'test-key',
+    ...testRequestOptions,
     model: 'qwen/qwen3.8-27b',
     callbacks: {
       onRateLimitWait: (waitMs, attempt) => {
@@ -262,7 +269,7 @@ test('agent exits after the single rate-limit retry also fails', async (context)
 
   await assert.rejects(
     runAgentTurn(messages, {
-      apiKey: 'test-key',
+      ...testRequestOptions,
       model: 'qwen/qwen3.8-27b',
       callbacks: { onRateLimitWait: () => { waits += 1 } },
     }),
@@ -282,11 +289,23 @@ test('agent does not retry non-rate-limit HTTP errors', async (context) => {
   await assert.rejects(
     runAgentTurn(
       [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
-      { apiKey: 'test-key', model: 'qwen/qwen3.8-27b' },
+      { ...testRequestOptions, model: 'qwen/qwen3.8-27b' },
     ),
     /HTTP 413/,
   )
   assert.equal(calls, 1)
+})
+
+test('agent tells users how to replace a rejected auth token', async (context) => {
+  context.mock.method(globalThis, 'fetch', async () => new Response('Unauthorized', { status: 401 }))
+
+  await assert.rejects(
+    runAgentTurn(
+      [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
+      { ...testRequestOptions, model: 'test-model' },
+    ),
+    /phloem-ai login.*current token/i,
+  )
 })
 
 test('agent cancellation interrupts the rate-limit wait without retrying', async (context) => {
@@ -303,7 +322,7 @@ test('agent cancellation interrupts the rate-limit wait without retrying', async
     runAgentTurn(
       [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
       {
-        apiKey: 'test-key',
+      ...testRequestOptions,
         model: 'qwen/qwen3.8-27b',
         signal: controller.signal,
         callbacks: { onRateLimitWait: () => controller.abort() },
@@ -417,7 +436,7 @@ test('agent permits more than 24 tool calls in one response', async (context) =>
   })
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'list plans repeatedly' }]
 
-  const response = await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+  const response = await runAgentTurn(messages, { ...testRequestOptions, model: 'test-model' })
 
   assert.equal(response, 'All calls completed.')
   assert.equal(responses.length, 0)
@@ -451,7 +470,7 @@ test('agent permits more than 24 tool rounds in one turn', async (context) => {
   })
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'keep checking plans' }]
 
-  const response = await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+  const response = await runAgentTurn(messages, { ...testRequestOptions, model: 'test-model' })
 
   assert.equal(response, 'Completed after 25 tool rounds.')
   assert.equal(calls, 26)

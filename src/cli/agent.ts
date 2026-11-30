@@ -1,6 +1,5 @@
 import { getCliActiveSessions, getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.js'
 
-const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions'
 const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
 export const MAX_COMPLETION_TOKENS = readPositiveInt('PHLOEM_MAX_OUTPUT_TOKENS', 900)
 export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', 6_000)
@@ -74,7 +73,7 @@ export type TokenUsage = {
   prompt_tokens_details?: { cached_tokens?: number }
 }
 
-type GroqStreamChunk = {
+type ChatCompletionStreamChunk = {
   choices?: Array<{
     delta?: {
       content?: string | null
@@ -94,17 +93,23 @@ export type AgentCallbacks = {
   onToolCall?: (name: string, argumentsText: string) => void
   onToolResult?: (name: string, result: unknown, isError: boolean) => void
   onUsage?: (usage: TokenUsage) => void
-  /** Called before sleeping for a Groq 429; `attempt` is 1 for the single retry. */
+  /** Called before sleeping for a backend 429; `attempt` is 1 for the single retry. */
   onRateLimitWait?: (waitMs: number, attempt: number) => void
 }
 
 export function getConfiguredModel(): string {
-  return process.env.PHLOEM_GROQ_MODEL?.trim() || DEFAULT_MODEL
+  return process.env.PHLOEM_MODEL?.trim() || DEFAULT_MODEL
 }
 
 export async function runAgentTurn(
   messages: ChatMessage[],
-  options: { apiKey: string; model?: string; signal?: AbortSignal; callbacks?: AgentCallbacks },
+  options: {
+    apiUrl: string
+    getAccessToken: () => Promise<string>
+    model?: string
+    signal?: AbortSignal
+    callbacks?: AgentCallbacks
+  },
 ): Promise<string> {
   const callbacks = options.callbacks ?? {}
   const activeModel = options.model ?? getConfiguredModel()
@@ -115,7 +120,8 @@ export async function runAgentTurn(
   while (true) {
     throwIfAborted(options.signal)
     const completion = await requestCompletion(messages, {
-      apiKey: options.apiKey,
+      apiUrl: options.apiUrl,
+      getAccessToken: options.getAccessToken,
       model: activeModel,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(callbacks.onTextDelta ? { onTextDelta: callbacks.onTextDelta } : {}),
@@ -123,7 +129,7 @@ export async function runAgentTurn(
     })
     if (completion.usage) callbacks.onUsage?.(completion.usage)
     if (completion.toolCalls.length === 0) {
-      if (!completion.content) throw new Error('Groq returned an empty response with no tool calls.')
+      if (!completion.content) throw new Error('The hosted AI backend returned an empty response with no tool calls.')
       messages.push({ role: 'assistant', content: truncateText(completion.content, MAX_ASSISTANT_HISTORY_CHARACTERS) })
       compactHistory(messages)
       trimHistory(messages)
@@ -146,7 +152,7 @@ export async function runAgentTurn(
       let result: unknown
       let isError = false
       try {
-        if (call.function.name !== TOOL_ROUTER_NAME) throw new Error('Groq returned an unknown Phloem tool call.')
+        if (call.function.name !== TOOL_ROUTER_NAME) throw new Error('The backend returned an unknown Phloem tool call.')
         const routedCall = parseRoutedToolCall(call.function.arguments)
         toolName = routedCall.name
         argumentsText = JSON.stringify(routedCall.input)
@@ -422,7 +428,7 @@ function parseRoutedToolCall(value: string): { name: string; input: Record<strin
   try {
     parsed = JSON.parse(value)
   } catch (error) {
-    throw new Error('Groq returned invalid Phloem tool arguments.', { cause: error })
+    throw new Error('The backend returned invalid Phloem tool arguments.', { cause: error })
   }
   if (
     !isRecord(parsed) ||
@@ -430,7 +436,7 @@ function parseRoutedToolCall(value: string): { name: string; input: Record<strin
     !availableToolNames.has(parsed.tool) ||
     !isRecord(parsed.input)
   ) {
-    throw new Error('Groq must provide a known Phloem tool name and an input object.')
+    throw new Error('The backend must provide a known Phloem tool name and an input object.')
   }
   return { name: parsed.tool, input: parsed.input }
 }
@@ -438,7 +444,8 @@ function parseRoutedToolCall(value: string): { name: string; input: Record<strin
 async function fetchWithRateLimitRetry(
   requestBody: string,
   options: {
-    apiKey: string
+    apiUrl: string
+    getAccessToken: () => Promise<string>
     signal?: AbortSignal
     onRateLimitWait?: (waitMs: number, attempt: number) => void
   },
@@ -446,10 +453,11 @@ async function fetchWithRateLimitRetry(
   for (let attempt = 0; ; attempt += 1) {
     const timeoutSignal = AbortSignal.timeout(120_000)
     const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
-    const response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
+    const accessToken = await options.getAccessToken()
+    const response = await fetch(options.apiUrl, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${options.apiKey}`,
+        authorization: `Bearer ${accessToken}`,
         'content-type': 'application/json',
       },
       body: requestBody,
@@ -464,11 +472,14 @@ async function fetchWithRateLimitRetry(
       await waitForRetry(waitMs, options.signal)
       continue
     }
-    throw new Error(`Groq returned HTTP ${response.status}: ${body || response.statusText}`)
+    if (response.status === 401) {
+      throw new Error('Phloem rejected the auth token. Run `phloem-ai login` and paste a current token.')
+    }
+    throw new Error(`Hosted AI backend returned HTTP ${response.status}: ${body || response.statusText}`)
   }
 }
 
-/** Parse the delay Groq asks for, preferring `Retry-After` and falling back to the error text. */
+/** Parse a server-provided retry delay, preferring `Retry-After` over the error text. */
 export function parseRateLimitWaitMs(body: string, retryAfterHeader?: string | null): number | undefined {
   if (retryAfterHeader) {
     const seconds = Number.parseFloat(retryAfterHeader)
@@ -511,14 +522,14 @@ function waitForRetry(waitMs: number, signal?: AbortSignal): Promise<void> {
 async function requestCompletion(
   messages: ChatMessage[],
   options: {
-    apiKey: string
+    apiUrl: string
+    getAccessToken: () => Promise<string>
     model: string
     signal?: AbortSignal
     onTextDelta?: (text: string) => void
     onRateLimitWait?: (waitMs: number, attempt: number) => void
   },
 ): Promise<{ content: string | null; toolCalls: ToolCall[]; usage?: TokenUsage }> {
-  const isQwen = /qwen/i.test(options.model)
   const requestBody = JSON.stringify({
     model: options.model,
     messages: withActiveSessionContext(messages),
@@ -528,13 +539,10 @@ async function requestCompletion(
     max_completion_tokens: MAX_COMPLETION_TOKENS,
     temperature: 0.2,
     stream_options: { include_usage: true },
-    ...(isQwen
-      ? { reasoning_effort: 'none', reasoning_format: 'hidden' }
-      : {}),
   })
   const response = await fetchWithRateLimitRetry(requestBody, options)
 
-  if (!response.body) throw new Error('Groq returned an empty streaming response.')
+  if (!response.body) throw new Error('The hosted AI backend returned an empty streaming response.')
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -552,11 +560,11 @@ async function requestCompletion(
       .join('\n')
     if (!data || data === '[DONE]') return
 
-    let chunk: GroqStreamChunk
+    let chunk: ChatCompletionStreamChunk
     try {
-      chunk = JSON.parse(data) as GroqStreamChunk
+      chunk = JSON.parse(data) as ChatCompletionStreamChunk
     } catch (error) {
-      throw new Error('Groq returned a malformed streaming event.', { cause: error })
+      throw new Error('The hosted AI backend returned a malformed streaming event.', { cause: error })
     }
     const choice = chunk.choices?.[0]
     const text = choice?.delta?.content
@@ -576,7 +584,7 @@ async function requestCompletion(
       calls.set(delta.index, current)
     }
     if (chunk.usage) usage = chunk.usage
-    const error = (chunk as GroqStreamChunk & { error?: { message?: string } }).error
+    const error = (chunk as ChatCompletionStreamChunk & { error?: { message?: string } }).error
     if (error?.message) streamError = error.message
   }
 
@@ -597,12 +605,12 @@ async function requestCompletion(
     reader.releaseLock()
   }
 
-  if (streamError) throw new Error(`Groq streaming error: ${streamError}`)
+  if (streamError) throw new Error(`Hosted AI backend streaming error: ${streamError}`)
   const toolCalls = [...calls.entries()]
     .sort(([left], [right]) => left - right)
     .map(([, call]) => call)
   if (toolCalls.some((call) => !call.id || !call.function.name)) {
-    throw new Error('Groq returned an incomplete tool call.')
+    throw new Error('The backend returned an incomplete tool call.')
   }
   return { content: content || null, toolCalls, ...(usage ? { usage } : {}) }
 }

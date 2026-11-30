@@ -13,7 +13,7 @@ import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } fro
 import { closeCliSessions, invokeCliTool, reapCliSessions } from './tools.js'
 
 const DISCLAIMER =
-  'Phloem sends your prompts and page observations to Groq for model inference. Do not test pages containing confidential data. Browser actions are restricted to Phloem’s allowlist.'
+  'Phloem sends your prompts and page observations to its hosted AI service for inference. Do not test pages containing confidential data. Browser actions are restricted to Phloem’s allowlist.'
 const MAX_QUEUED_PROMPTS = 3
 
 const editorTheme: EditorTheme = {
@@ -27,7 +27,11 @@ const editorTheme: EditorTheme = {
   },
 }
 
-export async function runInteractiveTui(apiKey: string, model = getConfiguredModel()): Promise<void> {
+export async function runInteractiveTui(
+  apiUrl: string,
+  getAccessToken: () => Promise<string>,
+  model = getConfiguredModel(),
+): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error('Phloem’s interactive TUI requires a terminal. Use --print for non-interactive runs.')
   }
@@ -137,7 +141,8 @@ export async function runInteractiveTui(apiKey: string, model = getConfiguredMod
     setStatus(`Thinking · ${model}`)
     try {
       const finalText = await runAgentTurn(messages, {
-        apiKey,
+        apiUrl,
+        getAccessToken,
         signal: activeController.signal,
         callbacks: {
           onTextDelta: (delta) => {
@@ -161,7 +166,7 @@ export async function runInteractiveTui(apiKey: string, model = getConfiguredMod
           },
           onRateLimitWait: (waitMs) => {
             const seconds = (waitMs / 1000).toFixed(1)
-            addText(`\u001b[33mGroq rate limit reached; retrying in ${seconds}s\u001b[0m\n`)
+            addText(`\u001b[33mHosted AI rate limit reached; retrying in ${seconds}s\u001b[0m\n`)
             setStatus(`Rate limited · retrying in ${seconds}s…`)
           },
         },
