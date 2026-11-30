@@ -296,6 +296,18 @@ test('agent does not retry non-rate-limit HTTP errors', async (context) => {
   assert.equal(calls, 1)
 })
 
+test('agent tells users how to replace a rejected auth token', async (context) => {
+  context.mock.method(globalThis, 'fetch', async () => new Response('Unauthorized', { status: 401 }))
+
+  await assert.rejects(
+    runAgentTurn(
+      [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
+      { ...testRequestOptions, model: 'test-model' },
+    ),
+    /phloem-ai login.*current token/i,
+  )
+})
+
 test('agent cancellation interrupts the rate-limit wait without retrying', async (context) => {
   const controller = new AbortController()
   let calls = 0

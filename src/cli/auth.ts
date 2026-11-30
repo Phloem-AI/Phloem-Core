@@ -1,4 +1,4 @@
-import { AsyncEntry } from '@napi-rs/keyring'
+import type { AsyncEntry } from '@napi-rs/keyring'
 import { StringDecoder } from 'node:string_decoder'
 
 const KEYRING_SERVICE = 'phloem-ai'
@@ -17,7 +17,7 @@ export async function getOrPromptForAuthToken(forcePrompt = false): Promise<stri
   if (/\s/.test(token)) throw new Error('The auth token must not contain whitespace.')
 
   await writeCredential(AUTH_TOKEN_ACCOUNT, token)
-  process.stdout.write('Auth token saved in the OS credential manager.\n')
+  if (!forcePrompt) process.stdout.write('Auth token saved in the OS credential manager.\n')
   return token
 }
 
@@ -87,7 +87,7 @@ async function promptForSecret(prompt: string): Promise<string> {
 
 async function readCredential(account: string): Promise<string | null> {
   try {
-    return await credentialEntry(account).getPassword()
+    return await (await credentialEntry(account)).getPassword()
   } catch (error) {
     throw keyringError(error)
   }
@@ -95,7 +95,7 @@ async function readCredential(account: string): Promise<string | null> {
 
 async function writeCredential(account: string, value: string): Promise<void> {
   try {
-    await credentialEntry(account).setPassword(value)
+    await (await credentialEntry(account)).setPassword(value)
   } catch (error) {
     throw keyringError(error)
   }
@@ -103,15 +103,16 @@ async function writeCredential(account: string, value: string): Promise<void> {
 
 async function deleteCredential(account: string): Promise<void> {
   try {
-    await credentialEntry(account).deletePassword()
+    await (await credentialEntry(account)).deletePassword()
   } catch (error) {
     throw keyringError(error)
   }
 }
 
-function credentialEntry(account: string): AsyncEntry {
+async function credentialEntry(account: string): Promise<AsyncEntry> {
   const options = process.platform === 'linux' ? { linux: { store: 'secret-service' as const } } : undefined
   try {
+    const { AsyncEntry } = await import('@napi-rs/keyring')
     return new AsyncEntry(KEYRING_SERVICE, account, options)
   } catch (error) {
     throw keyringError(error)
