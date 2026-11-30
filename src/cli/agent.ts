@@ -1,9 +1,7 @@
-import { getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.js'
+import { getCliActiveSessions, getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.js'
 
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions'
 const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
-const MAX_TOOL_ROUNDS = 24
-const MAX_TOOL_CALLS = 24
 export const MAX_COMPLETION_TOKENS = readPositiveInt('PHLOEM_MAX_OUTPUT_TOKENS', 900)
 export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', 6_000)
 export const MAX_TOOL_RESULT_CHARACTERS = readPositiveInt('PHLOEM_MAX_TOOL_RESULT_CHARS', 1_400)
@@ -112,10 +110,10 @@ export async function runAgentTurn(
   const activeModel = options.model ?? getConfiguredModel()
   const suppliedPrompts = messages.flatMap((message) => message.role === 'user' ? [message.content] : [])
   const inheritedSensitiveValues = sensitiveValuesFromPrompts(suppliedPrompts)
-  let toolCallCount = 0
   compactHistory(messages)
 
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+  while (true) {
+    throwIfAborted(options.signal)
     const completion = await requestCompletion(messages, {
       apiKey: options.apiKey,
       model: activeModel,
@@ -132,9 +130,6 @@ export async function runAgentTurn(
       return completion.content
     }
 
-    if (toolCallCount + completion.toolCalls.length > MAX_TOOL_CALLS) {
-      throw new Error(`The model exceeded Phloem's limit of ${MAX_TOOL_CALLS} tool calls for one response.`)
-    }
     messages.push({
       role: 'assistant',
       content: completion.content
@@ -144,7 +139,7 @@ export async function runAgentTurn(
     })
 
     for (const call of completion.toolCalls) {
-      toolCallCount += 1
+      throwIfAborted(options.signal)
       let toolName = call.function.name
       let argumentsText = call.function.arguments
       let callbackSent = false
@@ -186,8 +181,6 @@ export async function runAgentTurn(
       compactHistory(messages)
     }
   }
-
-  throw new Error(`The model exceeded Phloem's limit of ${MAX_TOOL_ROUNDS} tool rounds for one response.`)
 }
 
 function trimHistory(messages: ChatMessage[]): void {
@@ -394,8 +387,34 @@ function redactToolArguments(value: string): string {
   return JSON.stringify(parsed)
 }
 
+function withActiveSessionContext(messages: ChatMessage[]): ChatMessage[] {
+  const activeSessions = getCliActiveSessions()
+  if (activeSessions.length === 0) return messages
+  const context = [
+    'Active Phloem browser sessions:',
+    ...activeSessions.map((session) => `- sessionId=${session.id}; url=${session.url}; startedAt=${session.startedAt}`),
+    'Reuse one of these sessionIds. Call session_end only after the user objective is complete; do not call session_start again for the same page.',
+  ].join('\n')
+  const result = [...messages]
+  const systemIndex = result.findIndex((message) => message.role === 'system')
+  if (systemIndex >= 0) {
+    const systemMessage = result[systemIndex]
+    if (systemMessage?.role === 'system') {
+      result[systemIndex] = { role: 'system', content: `${systemMessage.content}\n\n${context}` }
+    }
+  } else {
+    result.unshift({ role: 'system', content: context })
+  }
+  return result
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return
+  throw signal.reason instanceof Error ? signal.reason : new Error('Request aborted.')
 }
 
 function parseRoutedToolCall(value: string): { name: string; input: Record<string, unknown> } {
@@ -502,7 +521,7 @@ async function requestCompletion(
   const isQwen = /qwen/i.test(options.model)
   const requestBody = JSON.stringify({
     model: options.model,
-    messages,
+    messages: withActiveSessionContext(messages),
     tools: [TOOL_ROUTER],
     tool_choice: 'auto',
     stream: true,

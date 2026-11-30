@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, type Server } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +17,7 @@ import {
   SYSTEM_PROMPT,
   type ChatMessage,
 } from '../src/cli/agent.js'
+import { buildAutoPlanName, closeCliSessions, getCliActiveSessions, invokeCliTool } from '../src/cli/tools.js'
 
 function responseWithEvents(events: string[]): Response {
   const encoder = new TextEncoder()
@@ -395,7 +398,7 @@ test('tool results are truncated structurally into valid JSON', () => {
   assert.equal(typeof JSON.parse(serialized), 'object')
 })
 
-test('agent rejects oversized tool batches without leaving unresolved calls in history', async (context) => {
+test('agent permits more than 24 tool calls in one response', async (context) => {
   const toolCalls = Array.from({ length: 25 }, (_, index) => ({
     index,
     id: `call-${index}`,
@@ -403,12 +406,104 @@ test('agent rejects oversized tool batches without leaving unresolved calls in h
     function: { name: 'phloem', arguments: JSON.stringify({ tool: 'plan_list', input: {} }) },
   }))
   const chunk = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls } }] })}\r\n\r\n`
-  context.mock.method(globalThis, 'fetch', async () => responseWithEvents([chunk, 'data: [DONE]\r\n\r\n']))
+  const responses = [
+    responseWithEvents([chunk, 'data: [DONE]\r\n\r\n']),
+    responseWithEvents(['data: {"choices":[{"delta":{"content":"All calls completed."}}]}\n\n', 'data: [DONE]\n\n']),
+  ]
+  context.mock.method(globalThis, 'fetch', async () => {
+    const response = responses.shift()
+    if (!response) throw new Error('Unexpected extra Groq request in test.')
+    return response
+  })
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'list plans repeatedly' }]
 
-  await assert.rejects(
-    runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' }),
-    /limit of 24 tool calls/,
-  )
-  assert.deepEqual(messages.map((message) => message.role), ['system', 'user'])
+  const response = await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+
+  assert.equal(response, 'All calls completed.')
+  assert.equal(responses.length, 0)
+})
+
+test('agent permits more than 24 tool rounds in one turn', async (context) => {
+  let calls = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    if (calls <= 25) {
+      return responseWithEvents([
+        `data: ${JSON.stringify({
+          choices: [{
+            delta: {
+              tool_calls: [{
+                index: 0,
+                id: `call-${calls}`,
+                type: 'function',
+                function: { name: 'phloem', arguments: JSON.stringify({ tool: 'plan_list', input: {} }) },
+              }],
+            },
+          }],
+        })}\n\n`,
+        'data: [DONE]\n\n',
+      ])
+    }
+    return responseWithEvents([
+      'data: {"choices":[{"delta":{"content":"Completed after 25 tool rounds."}}]}\n\n',
+      'data: [DONE]\n\n',
+    ])
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'keep checking plans' }]
+
+  const response = await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+
+  assert.equal(response, 'Completed after 25 tool rounds.')
+  assert.equal(calls, 26)
+})
+
+test('automatic plan names use the website hostname', () => {
+  assert.equal(buildAutoPlanName('Shop.Example.com'), 'shop-example-com-plan')
+  assert.equal(buildAutoPlanName('Shop.Example.com', 2), 'shop-example-com-plan-2')
+  assert.equal(buildAutoPlanName('localhost'), 'localhost-plan')
+  assert.equal(buildAutoPlanName('!!!'), 'phloem-plan')
+})
+
+test('session_start reuses active sessions and session_end is idempotent', async (context) => {
+  await closeCliSessions()
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' })
+    response.end('<!doctype html><html><body><h1>Session fixture</h1></body></html>')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Could not bind session fixture.')
+  const url = `http://127.0.0.1:${address.port}/`
+  context.after(async () => {
+    await closeCliSessions()
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  })
+
+  const first = await invokeCliTool('session_start', {
+    url,
+    initialWaitMs: 0,
+  }) as { sessionId: string; activeSessions: Array<{ id: string }> }
+
+  const second = await invokeCliTool('session_start', {
+    url,
+    initialWaitMs: 0,
+  }) as { sessionId: string; activeSessions: Array<{ id: string }> }
+
+  assert.equal(second.sessionId, first.sessionId)
+  assert.equal(second.activeSessions.length, 1)
+  assert.equal(getCliActiveSessions().length, 1)
+
+  const endedFirst = await invokeCliTool('session_end', { sessionId: first.sessionId }) as {
+    sessionId: string
+    activeSessions: Array<unknown>
+  }
+  const endedSecond = await invokeCliTool('session_end', { sessionId: first.sessionId }) as {
+    sessionId: string
+  }
+
+  assert.equal(endedFirst.sessionId, first.sessionId)
+  assert.equal(endedFirst.activeSessions.length, 0)
+  assert.equal(endedSecond.sessionId, first.sessionId)
+  assert.equal(getCliActiveSessions().length, 0)
 })
