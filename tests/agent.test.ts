@@ -421,6 +421,40 @@ test('agent permits more than 24 tool calls in one response', async (context) =>
   assert.equal(responses.length, 0)
 })
 
+test('agent permits more than 24 tool rounds in one turn', async (context) => {
+  let calls = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    if (calls <= 25) {
+      return responseWithEvents([
+        `data: ${JSON.stringify({
+          choices: [{
+            delta: {
+              tool_calls: [{
+                index: 0,
+                id: `call-${calls}`,
+                type: 'function',
+                function: { name: 'phloem', arguments: JSON.stringify({ tool: 'plan_list', input: {} }) },
+              }],
+            },
+          }],
+        })}\n\n`,
+        'data: [DONE]\n\n',
+      ])
+    }
+    return responseWithEvents([
+      'data: {"choices":[{"delta":{"content":"Completed after 25 tool rounds."}}]}\n\n',
+      'data: [DONE]\n\n',
+    ])
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'keep checking plans' }]
+
+  const response = await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+
+  assert.equal(response, 'Completed after 25 tool rounds.')
+  assert.equal(calls, 26)
+})
+
 test('automatic plan names use the website hostname', () => {
   assert.equal(buildAutoPlanName('Shop.Example.com'), 'shop-example-com-plan')
   assert.equal(buildAutoPlanName('Shop.Example.com', 2), 'shop-example-com-plan-2')

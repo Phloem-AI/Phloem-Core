@@ -2,7 +2,6 @@ import { getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.
 
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions'
 const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
-const MAX_TOOL_ROUNDS = 24
 export const MAX_COMPLETION_TOKENS = readPositiveInt('PHLOEM_MAX_OUTPUT_TOKENS', 900)
 export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', 6_000)
 export const MAX_TOOL_RESULT_CHARACTERS = readPositiveInt('PHLOEM_MAX_TOOL_RESULT_CHARS', 1_400)
@@ -113,7 +112,8 @@ export async function runAgentTurn(
   const inheritedSensitiveValues = sensitiveValuesFromPrompts(suppliedPrompts)
   compactHistory(messages)
 
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+  while (true) {
+    throwIfAborted(options.signal)
     const completion = await requestCompletion(messages, {
       apiKey: options.apiKey,
       model: activeModel,
@@ -139,6 +139,7 @@ export async function runAgentTurn(
     })
 
     for (const call of completion.toolCalls) {
+      throwIfAborted(options.signal)
       let toolName = call.function.name
       let argumentsText = call.function.arguments
       let callbackSent = false
@@ -180,8 +181,6 @@ export async function runAgentTurn(
       compactHistory(messages)
     }
   }
-
-  throw new Error(`The model exceeded Phloem's limit of ${MAX_TOOL_ROUNDS} tool rounds for one response.`)
 }
 
 function trimHistory(messages: ChatMessage[]): void {
@@ -390,6 +389,11 @@ function redactToolArguments(value: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return
+  throw signal.reason instanceof Error ? signal.reason : new Error('Request aborted.')
 }
 
 function parseRoutedToolCall(value: string): { name: string; input: Record<string, unknown> } {
