@@ -1,98 +1,34 @@
 import { AsyncEntry } from '@napi-rs/keyring'
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import { createInterface } from 'node:readline/promises'
 import { StringDecoder } from 'node:string_decoder'
 
 const KEYRING_SERVICE = 'phloem-ai'
-const KEYRING_ACCOUNT = 'supabase-session'
-const AUTH_REQUIRED_MESSAGE = 'You are not signed in. Run `phloem-ai login` before starting an agent session.'
+const AUTH_TOKEN_ACCOUNT = 'hosted-auth-token'
+const LEGACY_SESSION_ACCOUNT = 'supabase-session'
+const TOKEN_PROMPT = 'Sign up at https://phloem-ai.netlify.app and paste your auth token here: '
 
-export type SupabaseConfig = {
-  url: string
-  publishableKey: string
-}
-
-type AuthStorage = {
-  getItem(key: string): Promise<string | null>
-  setItem(key: string, value: string): Promise<void>
-  removeItem(key: string): Promise<void>
-}
-
-export function getSupabaseConfig(): SupabaseConfig {
-  const url = process.env.PHLOEM_SUPABASE_URL?.trim() || process.env.SUPABASE_URL?.trim()
-  const publishableKey =
-    process.env.PHLOEM_SUPABASE_PUBLISHABLE_KEY?.trim() || process.env.SUPABASE_ANON_KEY?.trim()
-  if (!url || !publishableKey) {
-    throw new Error(
-      'Supabase auth is not configured. Set PHLOEM_SUPABASE_URL and PHLOEM_SUPABASE_PUBLISHABLE_KEY (a Supabase publishable or anon key).',
-    )
-  }
-  const parsedUrl = parseServiceUrl(url, 'Supabase URL')
-  return { url: parsedUrl.toString().replace(/\/$/, ''), publishableKey }
-}
-
-export function getHostedApiUrl(): string {
-  const value = process.env.PHLOEM_API_URL?.trim()
-  if (!value) {
-    throw new Error('The hosted Phloem API is not configured. Set PHLOEM_API_URL to its OpenAI-compatible chat-completions URL.')
-  }
-  return parseServiceUrl(value, 'Hosted API URL').toString()
-}
-
-export function createSupabaseClient(
-  config: SupabaseConfig = getSupabaseConfig(),
-  storage: AuthStorage = createKeyringStorage(),
-): SupabaseClient {
-  return createClient(config.url, config.publishableKey, {
-    auth: {
-      storage,
-      persistSession: true,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  })
-}
-
-export async function getAccessToken(client: SupabaseClient): Promise<string> {
-  const { data, error } = await client.auth.getSession()
-  if (error) throw new Error(`Could not read the saved Supabase session: ${error.message}`, { cause: error })
-  if (!data.session) throw new Error(AUTH_REQUIRED_MESSAGE)
-
-  if ((data.session.expires_at ?? 0) * 1000 > Date.now() + 60_000) {
-    return data.session.access_token
+export async function getOrPromptForAuthToken(forcePrompt = false): Promise<string> {
+  if (!forcePrompt) {
+    const storedToken = await readCredential(AUTH_TOKEN_ACCOUNT)
+    if (storedToken) return storedToken
   }
 
-  const { data: refreshed, error: refreshError } = await client.auth.refreshSession({
-    refresh_token: data.session.refresh_token,
-  })
-  if (refreshError) {
-    throw new Error(`Your Supabase session expired. Run \`phloem-ai login\` again: ${refreshError.message}`, {
-      cause: refreshError,
-    })
-  }
-  if (!refreshed.session) throw new Error(AUTH_REQUIRED_MESSAGE)
-  return refreshed.session.access_token
+  const token = (await promptForSecret(TOKEN_PROMPT)).trim()
+  if (!token) throw new Error('An auth token is required to start Phloem.')
+  if (/\s/.test(token)) throw new Error('The auth token must not contain whitespace.')
+
+  await writeCredential(AUTH_TOKEN_ACCOUNT, token)
+  process.stdout.write('Auth token saved in the OS credential manager.\n')
+  return token
 }
 
-export async function clearStoredSession(): Promise<void> {
-  await createKeyringStorage().removeItem('supabase-session')
+export async function clearStoredAuthToken(): Promise<void> {
+  await deleteCredential(AUTH_TOKEN_ACCOUNT)
+  await deleteCredential(LEGACY_SESSION_ACCOUNT)
 }
 
-export async function promptForLine(prompt: string): Promise<string> {
+async function promptForSecret(prompt: string): Promise<string> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error('Authentication prompts require an interactive terminal.')
-  }
-  const readline = createInterface({ input: process.stdin, output: process.stdout })
-  try {
-    return (await readline.question(prompt)).trim()
-  } finally {
-    readline.close()
-  }
-}
-
-export async function promptForSecret(prompt: string): Promise<string> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error('Authentication prompts require an interactive terminal.')
+    throw new Error('No saved auth token was found. Run `phloem-ai login` in an interactive terminal.')
   }
 
   const input = process.stdin
@@ -118,8 +54,7 @@ export async function promptForSecret(prompt: string): Promise<string> {
     }
     const onError = (error: Error): void => finish(error)
     const onData = (chunk: Buffer | string): void => {
-      const characters = decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-      for (const character of characters) {
+      for (const character of decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))) {
         if (character === '\u0003') {
           finish(new Error('Authentication cancelled.'))
           return
@@ -145,43 +80,41 @@ export async function promptForSecret(prompt: string): Promise<string> {
       input.on('data', onData)
       input.once('error', onError)
     } catch (error) {
-      finish(error instanceof Error ? error : new Error('Could not read the password from the terminal.'))
+      finish(error instanceof Error ? error : new Error('Could not read the auth token from the terminal.'))
     }
   })
 }
 
-function createKeyringStorage(): AuthStorage {
-  const entryOptions = process.platform === 'linux' ? { linux: { store: 'secret-service' as const } } : undefined
-  const entry = (): AsyncEntry => {
-    try {
-      return new AsyncEntry(KEYRING_SERVICE, KEYRING_ACCOUNT, entryOptions)
-    } catch (error) {
-      throw keyringError(error)
-    }
+async function readCredential(account: string): Promise<string | null> {
+  try {
+    return await credentialEntry(account).getPassword()
+  } catch (error) {
+    throw keyringError(error)
   }
+}
 
-  return {
-    async getItem() {
-      try {
-        return await entry().getPassword()
-      } catch (error) {
-        throw keyringError(error)
-      }
-    },
-    async setItem(_key, value) {
-      try {
-        await entry().setPassword(value)
-      } catch (error) {
-        throw keyringError(error)
-      }
-    },
-    async removeItem() {
-      try {
-        await entry().deletePassword()
-      } catch (error) {
-        throw keyringError(error)
-      }
-    },
+async function writeCredential(account: string, value: string): Promise<void> {
+  try {
+    await credentialEntry(account).setPassword(value)
+  } catch (error) {
+    throw keyringError(error)
+  }
+}
+
+async function deleteCredential(account: string): Promise<void> {
+  try {
+    await credentialEntry(account).deletePassword()
+  } catch (error) {
+    throw keyringError(error)
+  }
+}
+
+function credentialEntry(account: string): AsyncEntry {
+  const options = process.platform === 'linux' ? { linux: { store: 'secret-service' as const } } : undefined
+  try {
+    return new AsyncEntry(KEYRING_SERVICE, account, options)
+  } catch (error) {
+    throw keyringError(error)
   }
 }
 
@@ -191,21 +124,4 @@ function keyringError(error: unknown): Error {
     ? ' Ensure a Secret Service provider (such as GNOME Keyring or KWallet) is installed and unlocked; Phloem will not fall back to non-persistent kernel storage.'
     : ' Check that your operating-system credential manager is available.'
   return new Error(`Phloem could not access the OS credential manager.${platformHelp}${detail}`, { cause: error })
-}
-
-function parseServiceUrl(value: string, label: string): URL {
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch (error) {
-    throw new Error(`${label} must be a valid absolute URL.`, { cause: error })
-  }
-  const localHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && localHosts.has(url.hostname))) {
-    throw new Error(`${label} must use HTTPS (HTTP is allowed only for localhost).`)
-  }
-  if (url.username || url.password || url.hash) {
-    throw new Error(`${label} must not contain credentials or a URL fragment.`)
-  }
-  return url
 }

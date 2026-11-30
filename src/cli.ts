@@ -1,14 +1,7 @@
 import { runSavedPlan } from './plans/run-saved-plan.js'
 import { listPlans } from './artifacts/store.js'
 import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } from './cli/agent.js'
-import {
-  clearStoredSession,
-  createSupabaseClient,
-  getAccessToken,
-  getHostedApiUrl,
-  promptForLine,
-  promptForSecret,
-} from './cli/auth.js'
+import { clearStoredAuthToken, getOrPromptForAuthToken } from './cli/auth.js'
 import { runInteractiveTui } from './cli/tui.js'
 import { closeCliSessions } from './cli/tools.js'
 
@@ -21,9 +14,8 @@ Usage:
   phloem-ai run <plan-name|path>    Replay a saved test plan
 
 Agent options:
-  login [email]            Sign in with Supabase email/password
-  signup [email]           Create a Supabase account and sign in
-  logout                   Remove the saved local session
+  login                    Paste or replace your Phloem auth token
+  logout                   Remove the saved Phloem auth token
   --model <id>             Hosted model (default: qwen/qwen3.8-27b)
   --print, -p <prompt>      Run one agent request and print the response
   --json                   Emit JSONL events for a non-interactive run
@@ -38,11 +30,9 @@ Plan replay options:
   --json                   Print a machine-readable JSON result
   -h, --help               Show this help
 
-Set PHLOEM_SUPABASE_URL and PHLOEM_SUPABASE_PUBLISHABLE_KEY for authentication,
-and PHLOEM_API_URL to the hosted OpenAI-compatible chat-completions URL.
-Set PHLOEM_MODEL or pass --model to select a model. Plans, run records, and
-evidence use the Phloem data directory; set PHLOEM_DATA_DIR to select a directory
-(it must be an absolute path).
+Pass --model to select a hosted model. Plans, run records, and evidence use the
+Phloem data directory; set PHLOEM_DATA_DIR to select a directory (it must be an
+absolute path).
 `
 
 type ParsedRunOptions = {
@@ -97,7 +87,7 @@ export async function runCli(args = process.argv.slice(2)): Promise<number> {
   if (args[0] === 'run') {
     return runPlanCommand(args.slice(1))
   }
-  if (args[0] === 'login' || args[0] === 'signup' || args[0] === 'logout') {
+  if (args[0] === 'login' || args[0] === 'logout') {
     return runAuthCommand(args[0], args.slice(1))
   }
   if (args[0] !== undefined && args[0] !== 'explore' && args[0] !== '--model' && args[0] !== '--print' && args[0] !== '-p' && args[0] !== '--json') {
@@ -172,11 +162,10 @@ async function runAgentCommand(args: string[]): Promise<number> {
     return 2
   }
   let apiUrl: string
-  let authClient: ReturnType<typeof createSupabaseClient>
+  let authToken: string
   try {
     apiUrl = getHostedApiUrl()
-    authClient = createSupabaseClient()
-    await getAccessToken(authClient)
+    authToken = await getOrPromptForAuthToken()
   } catch (error) {
     const message = error instanceof Error ? error.message : 'An unexpected authentication error occurred.'
     process.stderr.write(`Phloem authentication/configuration failed: ${message}\n`)
@@ -185,7 +174,7 @@ async function runAgentCommand(args: string[]): Promise<number> {
 
   if (!parsed.print) {
     try {
-      await runInteractiveTui(apiUrl, () => getAccessToken(authClient), parsed.model)
+      await runInteractiveTui(apiUrl, async () => authToken, parsed.model)
       return 0
     } catch (error) {
       const message = error instanceof Error ? error.message : 'An unexpected startup error occurred.'
@@ -207,7 +196,7 @@ async function runAgentCommand(args: string[]): Promise<number> {
   try {
     const response = await runAgentTurn(messages, {
       apiUrl,
-      getAccessToken: () => getAccessToken(authClient),
+      getAccessToken: async () => authToken,
       model: parsed.model,
       callbacks: {
         onTextDelta: (delta) => {
@@ -252,15 +241,15 @@ async function runAgentCommand(args: string[]): Promise<number> {
   }
 }
 
-async function runAuthCommand(command: 'login' | 'signup' | 'logout', args: string[]): Promise<number> {
+async function runAuthCommand(command: 'login' | 'logout', args: string[]): Promise<number> {
   if (command === 'logout') {
     if (args.length > 0) {
       process.stderr.write('Usage: phloem-ai logout\n')
       return 2
     }
     try {
-      await clearStoredSession()
-      process.stdout.write('Signed out. The locally saved Supabase session was removed.\n')
+      await clearStoredAuthToken()
+      process.stdout.write('The locally saved Phloem auth token was removed.\n')
       return 0
     } catch (error) {
       const message = error instanceof Error ? error.message : 'An unexpected credential-storage error occurred.'
@@ -268,40 +257,42 @@ async function runAuthCommand(command: 'login' | 'signup' | 'logout', args: stri
       return 2
     }
   }
-  if (args.length > 1) {
-    process.stderr.write(`Usage: phloem-ai ${command} [email]\n`)
+  if (args.length > 0) {
+    process.stderr.write('Usage: phloem-ai login\n')
     return 2
   }
 
   try {
-    const client = createSupabaseClient()
-    const email = args[0] ?? await promptForLine('Email: ')
-    if (!email) throw new Error('An email address is required.')
-    const password = await promptForSecret('Password: ')
-    if (!password) throw new Error('A password is required.')
-
-    if (command === 'signup') {
-      const confirmation = await promptForSecret('Confirm password: ')
-      if (password !== confirmation) throw new Error('The passwords do not match.')
-      const { data, error } = await client.auth.signUp({ email, password })
-      if (error) throw new Error(`Supabase sign-up failed: ${error.message}`, { cause: error })
-      if (!data.session) {
-        process.stdout.write('Account created. Check your email to confirm the address, then run `phloem-ai login`.\n')
-        return 0
-      }
-    } else {
-      const { data, error } = await client.auth.signInWithPassword({ email, password })
-      if (error) throw new Error(`Supabase sign-in failed: ${error.message}`, { cause: error })
-      if (!data.session) throw new Error('Supabase did not return a signed-in session.')
-    }
-
-    process.stdout.write(`Signed in as ${email}.\n`)
+    await getOrPromptForAuthToken(true)
+    process.stdout.write('Phloem auth token updated.\n')
     return 0
   } catch (error) {
     const message = error instanceof Error ? error.message : 'An unexpected authentication error occurred.'
     process.stderr.write(`Phloem ${command} failed: ${message}\n`)
     return 2
   }
+}
+
+function getHostedApiUrl(): string {
+  const value = process.env.PHLOEM_API_URL?.trim()
+  if (!value) {
+    throw new Error('The hosted Phloem API URL is not included in this CLI build yet.')
+  }
+
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch (error) {
+    throw new Error('The hosted Phloem API URL in this build is invalid.', { cause: error })
+  }
+  const localHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && localHosts.has(url.hostname))) {
+    throw new Error('The hosted Phloem API URL must use HTTPS.')
+  }
+  if (url.username || url.password || url.hash) {
+    throw new Error('The hosted Phloem API URL must not contain credentials or a fragment.')
+  }
+  return url.toString()
 }
 
 function parseAgentOptions(args: string[]): ParsedAgentOptions | { error: string } {
