@@ -99,9 +99,9 @@ phloem-ai --json --print "Check the sign-in page at https://example.test"
 ```
 
 `--print` runs a single model-driven request without the TUI. `--json` emits
-JSONL events and implies `--print`. Both use the same browser login and saved
-session as the interactive TUI. Local plan listing and deterministic replay do
-not require authentication.
+JSONL events and implies `--print`. Both use the same saved auth token as the
+interactive TUI. Local plan listing and deterministic replay do not require
+authentication.
 
 `run` replays a saved plan through the same deterministic runner used by the
 interactive workflow. It saves a RunRecord and evidence to the Phloem data

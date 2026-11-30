@@ -164,8 +164,8 @@ async function runAgentCommand(args: string[]): Promise<number> {
   let apiUrl: string
   let authToken: string
   try {
-    apiUrl = getHostedApiUrl()
     authToken = await getOrPromptForAuthToken()
+    apiUrl = getHostedApiUrl()
   } catch (error) {
     const message = error instanceof Error ? error.message : 'An unexpected authentication error occurred.'
     process.stderr.write(`Phloem authentication/configuration failed: ${message}\n`)

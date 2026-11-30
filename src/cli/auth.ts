@@ -28,7 +28,7 @@ export async function clearStoredAuthToken(): Promise<void> {
 
 async function promptForSecret(prompt: string): Promise<string> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error('No saved auth token was found. Run `phloem-ai login` in an interactive terminal.')
+    throw new Error('Auth token entry requires an interactive terminal. Run `phloem-ai login` from a terminal.')
   }
 
   const input = process.stdin
