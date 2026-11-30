@@ -1,4 +1,4 @@
-import { getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.js'
+import { getCliActiveSessions, getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.js'
 
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions'
 const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
@@ -387,6 +387,27 @@ function redactToolArguments(value: string): string {
   return JSON.stringify(parsed)
 }
 
+function withActiveSessionContext(messages: ChatMessage[]): ChatMessage[] {
+  const activeSessions = getCliActiveSessions()
+  if (activeSessions.length === 0) return messages
+  const context = [
+    'Active Phloem browser sessions:',
+    ...activeSessions.map((session) => `- sessionId=${session.id}; url=${session.url}; startedAt=${session.startedAt}`),
+    'Reuse one of these sessionIds. Call session_end only after the user objective is complete; do not call session_start again for the same page.',
+  ].join('\n')
+  const result = [...messages]
+  const systemIndex = result.findIndex((message) => message.role === 'system')
+  if (systemIndex >= 0) {
+    const systemMessage = result[systemIndex]
+    if (systemMessage?.role === 'system') {
+      result[systemIndex] = { role: 'system', content: `${systemMessage.content}\n\n${context}` }
+    }
+  } else {
+    result.unshift({ role: 'system', content: context })
+  }
+  return result
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -500,7 +521,7 @@ async function requestCompletion(
   const isQwen = /qwen/i.test(options.model)
   const requestBody = JSON.stringify({
     model: options.model,
-    messages,
+    messages: withActiveSessionContext(messages),
     tools: [TOOL_ROUTER],
     tool_choice: 'auto',
     stream: true,

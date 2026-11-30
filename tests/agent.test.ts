@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, type Server } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +17,7 @@ import {
   SYSTEM_PROMPT,
   type ChatMessage,
 } from '../src/cli/agent.js'
-import { buildAutoPlanName } from '../src/cli/tools.js'
+import { buildAutoPlanName, closeCliSessions, getCliActiveSessions, invokeCliTool } from '../src/cli/tools.js'
 
 function responseWithEvents(events: string[]): Response {
   const encoder = new TextEncoder()
@@ -460,4 +462,48 @@ test('automatic plan names use the website hostname', () => {
   assert.equal(buildAutoPlanName('Shop.Example.com', 2), 'shop-example-com-plan-2')
   assert.equal(buildAutoPlanName('localhost'), 'localhost-plan')
   assert.equal(buildAutoPlanName('!!!'), 'phloem-plan')
+})
+
+test('session_start reuses active sessions and session_end is idempotent', async (context) => {
+  await closeCliSessions()
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' })
+    response.end('<!doctype html><html><body><h1>Session fixture</h1></body></html>')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Could not bind session fixture.')
+  const url = `http://127.0.0.1:${address.port}/`
+  context.after(async () => {
+    await closeCliSessions()
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  })
+
+  const first = await invokeCliTool('session_start', {
+    url,
+    initialWaitMs: 0,
+  }) as { sessionId: string; activeSessions: Array<{ id: string }> }
+
+  const second = await invokeCliTool('session_start', {
+    url,
+    initialWaitMs: 0,
+  }) as { sessionId: string; activeSessions: Array<{ id: string }> }
+
+  assert.equal(second.sessionId, first.sessionId)
+  assert.equal(second.activeSessions.length, 1)
+  assert.equal(getCliActiveSessions().length, 1)
+
+  const endedFirst = await invokeCliTool('session_end', { sessionId: first.sessionId }) as {
+    sessionId: string
+    activeSessions: Array<unknown>
+  }
+  const endedSecond = await invokeCliTool('session_end', { sessionId: first.sessionId }) as {
+    sessionId: string
+  }
+
+  assert.equal(endedFirst.sessionId, first.sessionId)
+  assert.equal(endedFirst.activeSessions.length, 0)
+  assert.equal(endedSecond.sessionId, first.sessionId)
+  assert.equal(getCliActiveSessions().length, 0)
 })

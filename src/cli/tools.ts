@@ -25,7 +25,6 @@ import { extractSensitiveValues } from '../security/redaction.js'
 import { resolveWorkspacePath } from '../security/workspace.js'
 
 const MAX_SESSIONS = 4
-const SESSION_TTL_MS = 30 * 60 * 1000
 const HEALTH_SWEEP_MAX = 50
 const DEFAULT_OBSERVATION_WAIT_MS = 15_000
 const MAX_OBSERVATION_WAIT_MS = 60_000
@@ -49,7 +48,7 @@ type ManagedSession = {
 
 class SessionManager {
   private readonly sessions = new Map<string, ManagedSession>()
-  private reaping: Promise<void> | undefined
+  private readonly endedSessions = new Map<string, unknown>()
 
   async start(options: {
     url: string
@@ -59,9 +58,25 @@ class SessionManager {
     storageStatePath?: string
     sensitiveValues?: string[]
   }): Promise<ManagedSession> {
-    await this.reapExpired()
+    const requestedUrl = parseWebsiteUrl(options.url)
+    const existing = [...this.sessions.values()].find((session) =>
+      session.startUrl.href === requestedUrl.href
+      && arraysEqual(session.origins, options.origins?.length
+        ? [...new Set([requestedUrl.origin, ...options.origins.map((origin) => parseWebsiteUrl(origin).origin)])]
+        : [requestedUrl.origin])
+      && options.storageStatePath === undefined
+      && options.viewport === undefined
+      && options.deviceName === undefined,
+    )
+    if (existing) {
+      existing.lastUsedAt = Date.now()
+      return existing
+    }
     if (this.sessions.size >= MAX_SESSIONS) {
-      throw new Error(`Phloem supports at most ${MAX_SESSIONS} concurrent browser sessions.`)
+      const active = this.list()
+        .map((session) => `${session.id} (${session.url})`)
+        .join(', ')
+      throw new Error(`Phloem supports at most ${MAX_SESSIONS} concurrent browser sessions. End one before opening another. Active sessions: ${active}`)
     }
 
     const startUrl = parseWebsiteUrl(options.url)
@@ -91,7 +106,6 @@ class SessionManager {
   }
 
   async get(id: string): Promise<ManagedSession> {
-    await this.reapExpired()
     const managed = this.sessions.get(id)
     if (!managed) throw new Error(`No active browser session exists for sessionId "${id}".`)
     managed.lastUsedAt = Date.now()
@@ -135,21 +149,27 @@ class SessionManager {
   }
 
   async reapExpired(): Promise<void> {
-    if (this.reaping) return this.reaping
-    this.reaping = this.closeExpiredSessions().finally(() => {
-      this.reaping = undefined
-    })
-    return this.reaping
+    // Active sessions intentionally remain alive until session_end or CLI shutdown.
   }
 
-  private async closeExpiredSessions(): Promise<void> {
-    const now = Date.now()
-    const expired = [...this.sessions.values()].filter((session) => now - session.lastUsedAt > SESSION_TTL_MS)
-    for (const session of expired) {
-      this.sessions.delete(session.id)
-      await session.browser.close()
-      process.stderr.write(`Phloem closed expired browser session ${session.id}.\n`)
+  list(): Array<{ id: string; url: string; startedAt: string }> {
+    return [...this.sessions.values()].map((session) => ({
+      id: session.id,
+      url: session.startUrl.href,
+      startedAt: session.startedAt,
+    }))
+  }
+
+  getEnded(id: string): unknown | undefined {
+    return this.endedSessions.get(id)
+  }
+
+  rememberEnded(id: string, result: unknown): void {
+    if (this.endedSessions.size >= 100) {
+      const oldest = this.endedSessions.keys().next().value
+      if (typeof oldest === 'string') this.endedSessions.delete(oldest)
     }
+    this.endedSessions.set(id, result)
   }
 }
 
@@ -191,7 +211,7 @@ const sessionStartSchema = z.object({
 const tools: CliTool[] = [
   defineTool(
     'session_start',
-    'Open a browser session. Args: url; optional initialWaitMs, origins, viewport, deviceName, storageStatePath, sensitiveValues.',
+    'Open or reuse a matching browser session. Args: url; optional initialWaitMs, origins, viewport, deviceName, storageStatePath, sensitiveValues.',
     sessionStartSchema,
     async (args) => {
       const managed = await sessions.start({
@@ -206,6 +226,7 @@ const tools: CliTool[] = [
         return {
           sessionId: managed.id,
           startedAt: managed.startedAt,
+          activeSessions: sessions.list(),
           observation: JSON.parse(await managed.browser.observe(args.initialWaitMs, { mode: 'compact' })) as unknown,
         }
       } catch (error) {
@@ -479,7 +500,13 @@ export async function reapCliSessions(): Promise<void> {
   await sessions.reapExpired()
 }
 
+export function getCliActiveSessions(): Array<{ id: string; url: string; startedAt: string }> {
+  return sessions.list()
+}
+
 async function endSession(sessionId: string): Promise<unknown> {
+  const alreadyEnded = sessions.getEnded(sessionId)
+  if (alreadyEnded !== undefined) return alreadyEnded
   const managed = await sessions.takeForEnd(sessionId)
   let planPath: string | undefined
   let autoSaveError: string | undefined
@@ -594,7 +621,7 @@ async function endSession(sessionId: string): Promise<unknown> {
   } catch (error) {
     closeError = errorMessage(error).slice(0, 500)
   }
-  return {
+  const result = {
     sessionId,
     startedAt: managed.startedAt,
     endedAt: new Date().toISOString(),
@@ -610,7 +637,10 @@ async function endSession(sessionId: string): Promise<unknown> {
       : bugVideos.every((bug) => bug.evidencePath)
         ? 'Every queued bug replay produced a WebM video.'
         : 'Some bug replay videos could not be produced; inspect each bugVideos result for details.',
+    activeSessions: sessions.list(),
   }
+  sessions.rememberEnded(sessionId, result)
+  return result
 }
 
 export function buildAutoPlanName(hostname: string, attempt = 1): string {
@@ -782,6 +812,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function requireProvidedUrl(value: string | undefined): string {
   if (!value) throw new Error('Provide either sessionId or url.')
   return value
+}
+
+function arraysEqual(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index])
 }
 
 export function sensitiveValuesFromPrompts(prompts: readonly string[]): string[] {

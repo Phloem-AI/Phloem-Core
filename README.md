@@ -62,6 +62,11 @@ default. Recent tool results are kept while they fit; older results are
 summarized as needed. Set `PHLOEM_MAX_CONTEXT_CHARS` to adjust this input
 context budget. It is a character limit, not a token limit.
 
+Active browser sessions remain open until `session_end` or CLI shutdown. A
+matching `session_start` reuses the existing session, and active session IDs
+are included in later model requests. Repeated `session_end` calls for the
+same ID return the prior result instead of an invalid-session error.
+
 ## CLI commands
 
 ```sh
