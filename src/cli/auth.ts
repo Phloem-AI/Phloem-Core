@@ -111,18 +111,16 @@ async function deleteCredential(account: string): Promise<void> {
 
 async function credentialEntry(account: string): Promise<AsyncEntry> {
   const options = process.platform === 'linux' ? { linux: { store: 'secret-service' as const } } : undefined
-  try {
-    const { AsyncEntry } = await import('@napi-rs/keyring')
-    return new AsyncEntry(KEYRING_SERVICE, account, options)
-  } catch (error) {
-    throw keyringError(error)
-  }
+  const { AsyncEntry } = await import('@napi-rs/keyring')
+  return new AsyncEntry(KEYRING_SERVICE, account, options)
 }
 
 function keyringError(error: unknown): Error {
   const detail = error instanceof Error ? ` ${error.message}` : ''
   const platformHelp = process.platform === 'linux'
     ? ' Ensure a Secret Service provider (such as GNOME Keyring or KWallet) is installed and unlocked; Phloem will not fall back to non-persistent kernel storage.'
+    : process.platform === 'win32'
+      ? ' Ensure the Microsoft Visual C++ Redistributable is installed and Windows Credential Manager is available.'
     : ' Check that your operating-system credential manager is available.'
   return new Error(`Phloem could not access the OS credential manager.${platformHelp}${detail}`, { cause: error })
 }

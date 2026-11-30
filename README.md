@@ -64,9 +64,8 @@ resolve inside the current working directory.
 
 Phloem sends prompts and page observations to its hosted backend, authenticated
 with your Phloem auth token. Do not use it with confidential pages or production
-credentials. Saved plans may retain
-operation values; do not save credentials in a plan. Run records and evidence
-are redacted before they are retained.
+credentials. Saved plans may retain operation values; do not save credentials
+in a plan. Run records and evidence are redacted before they are retained.
 
 Plans created automatically at session end use a readable hostname-based name
 such as `example-com-plan`. If that name already exists, Phloem adds a numeric
