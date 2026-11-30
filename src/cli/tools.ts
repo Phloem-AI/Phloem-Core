@@ -484,21 +484,8 @@ async function endSession(sessionId: string): Promise<unknown> {
   let planPath: string | undefined
   let autoSaveError: string | undefined
   if (managed.history.some((entry) => entry.succeeded)) {
-    const name = `session-${managed.startedAt.replaceAll(':', '-').replaceAll('.', '-')}-${managed.id}`
     try {
-      const saved = await savePlan({
-        schemaVersion: '2',
-        name,
-        source: 'Automatically saved from exploratory session',
-        startUrl: managed.startUrl.href,
-        origins: managed.origins,
-        flows: [{
-          id: 'captured-session',
-          preconditions: [],
-          steps: managed.history.filter((entry) => entry.succeeded).map(({ succeeded: _succeeded, ...entry }) => entry),
-        }],
-        globalAssertions: [],
-      })
+      const saved = await saveUniqueAutoPlan(managed)
       planPath = saved.path
     } catch (error) {
       autoSaveError = errorMessage(error).slice(0, 500)
@@ -624,6 +611,40 @@ async function endSession(sessionId: string): Promise<unknown> {
         ? 'Every queued bug replay produced a WebM video.'
         : 'Some bug replay videos could not be produced; inspect each bugVideos result for details.',
   }
+}
+
+export function buildAutoPlanName(hostname: string, attempt = 1): string {
+  const normalizedHost = hostname.trim().toLowerCase().replace(/^www\./, '')
+  const words = normalizedHost
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 98)
+  const base = words ? `${words}-plan` : 'phloem-plan'
+  return attempt > 1 ? `${base}-${attempt}` : base
+}
+
+async function saveUniqueAutoPlan(managed: ManagedSession): Promise<{ path: string; plan: unknown }> {
+  for (let attempt = 1; attempt <= 100; attempt += 1) {
+    const name = buildAutoPlanName(managed.startUrl.hostname, attempt)
+    try {
+      return await savePlan({
+        schemaVersion: '2',
+        name,
+        source: 'Automatically saved from exploratory session',
+        startUrl: managed.startUrl.href,
+        origins: managed.origins,
+        flows: [{
+          id: 'captured-session',
+          preconditions: [],
+          steps: managed.history.filter((entry) => entry.succeeded).map(({ succeeded: _succeeded, ...entry }) => entry),
+        }],
+        globalAssertions: [],
+      })
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('already exists')) throw error
+    }
+  }
+  throw new Error('Could not create a unique automatic plan name after 100 attempts.')
 }
 
 async function buildHealthReport(managed: ManagedSession, maxPages: number, includeA11y: boolean): Promise<unknown> {

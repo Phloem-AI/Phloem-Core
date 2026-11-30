@@ -15,6 +15,7 @@ import {
   SYSTEM_PROMPT,
   type ChatMessage,
 } from '../src/cli/agent.js'
+import { buildAutoPlanName } from '../src/cli/tools.js'
 
 function responseWithEvents(events: string[]): Response {
   const encoder = new TextEncoder()
@@ -395,7 +396,7 @@ test('tool results are truncated structurally into valid JSON', () => {
   assert.equal(typeof JSON.parse(serialized), 'object')
 })
 
-test('agent rejects oversized tool batches without leaving unresolved calls in history', async (context) => {
+test('agent permits more than 24 tool calls in one response', async (context) => {
   const toolCalls = Array.from({ length: 25 }, (_, index) => ({
     index,
     id: `call-${index}`,
@@ -403,12 +404,26 @@ test('agent rejects oversized tool batches without leaving unresolved calls in h
     function: { name: 'phloem', arguments: JSON.stringify({ tool: 'plan_list', input: {} }) },
   }))
   const chunk = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls } }] })}\r\n\r\n`
-  context.mock.method(globalThis, 'fetch', async () => responseWithEvents([chunk, 'data: [DONE]\r\n\r\n']))
+  const responses = [
+    responseWithEvents([chunk, 'data: [DONE]\r\n\r\n']),
+    responseWithEvents(['data: {"choices":[{"delta":{"content":"All calls completed."}}]}\n\n', 'data: [DONE]\n\n']),
+  ]
+  context.mock.method(globalThis, 'fetch', async () => {
+    const response = responses.shift()
+    if (!response) throw new Error('Unexpected extra Groq request in test.')
+    return response
+  })
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'list plans repeatedly' }]
 
-  await assert.rejects(
-    runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' }),
-    /limit of 24 tool calls/,
-  )
-  assert.deepEqual(messages.map((message) => message.role), ['system', 'user'])
+  const response = await runAgentTurn(messages, { apiKey: 'test-key', model: 'test-model' })
+
+  assert.equal(response, 'All calls completed.')
+  assert.equal(responses.length, 0)
+})
+
+test('automatic plan names use the website hostname', () => {
+  assert.equal(buildAutoPlanName('Shop.Example.com'), 'shop-example-com-plan')
+  assert.equal(buildAutoPlanName('Shop.Example.com', 2), 'shop-example-com-plan-2')
+  assert.equal(buildAutoPlanName('localhost'), 'localhost-plan')
+  assert.equal(buildAutoPlanName('!!!'), 'phloem-plan')
 })

@@ -3,7 +3,6 @@ import { getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions'
 const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
 const MAX_TOOL_ROUNDS = 24
-const MAX_TOOL_CALLS = 24
 export const MAX_COMPLETION_TOKENS = readPositiveInt('PHLOEM_MAX_OUTPUT_TOKENS', 900)
 export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', 6_000)
 export const MAX_TOOL_RESULT_CHARACTERS = readPositiveInt('PHLOEM_MAX_TOOL_RESULT_CHARS', 1_400)
@@ -112,7 +111,6 @@ export async function runAgentTurn(
   const activeModel = options.model ?? getConfiguredModel()
   const suppliedPrompts = messages.flatMap((message) => message.role === 'user' ? [message.content] : [])
   const inheritedSensitiveValues = sensitiveValuesFromPrompts(suppliedPrompts)
-  let toolCallCount = 0
   compactHistory(messages)
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
@@ -132,9 +130,6 @@ export async function runAgentTurn(
       return completion.content
     }
 
-    if (toolCallCount + completion.toolCalls.length > MAX_TOOL_CALLS) {
-      throw new Error(`The model exceeded Phloem's limit of ${MAX_TOOL_CALLS} tool calls for one response.`)
-    }
     messages.push({
       role: 'assistant',
       content: completion.content
@@ -144,7 +139,6 @@ export async function runAgentTurn(
     })
 
     for (const call of completion.toolCalls) {
-      toolCallCount += 1
       let toolName = call.function.name
       let argumentsText = call.function.arguments
       let callbackSent = false
