@@ -31,7 +31,7 @@ function responseWithEvents(events: string[]): Response {
 
 const testRequestOptions = {
   apiUrl: 'https://api.phloem.test/v1/chat/completions',
-  getAccessToken: async () => 'user-access-token',
+  getAuthToken: async () => 'user-pat-token',
 }
 
 test('agent parses streamed backend text across CRLF event boundaries', async (context) => {
@@ -73,7 +73,7 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
   await runAgentTurn(messages, { ...testRequestOptions, model: 'qwen/qwen3.8-27b' })
 
   assert.equal(requestUrl, testRequestOptions.apiUrl)
-  assert.equal(authorization, 'Bearer user-access-token')
+  assert.equal(authorization, 'Bearer user-pat-token')
   assert.ok(Buffer.byteLength(requestBody, 'utf8') <= 4_096)
   const body = JSON.parse(requestBody) as {
     tools: Array<{ function: { name: string } }>

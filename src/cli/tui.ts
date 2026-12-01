@@ -29,7 +29,7 @@ const editorTheme: EditorTheme = {
 
 export async function runInteractiveTui(
   apiUrl: string,
-  getAccessToken: () => Promise<string>,
+  getAuthToken: () => Promise<string>,
   model = getConfiguredModel(),
 ): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -142,7 +142,7 @@ export async function runInteractiveTui(
     try {
       const finalText = await runAgentTurn(messages, {
         apiUrl,
-        getAccessToken,
+        getAuthToken,
         signal: activeController.signal,
         callbacks: {
           onTextDelta: (delta) => {

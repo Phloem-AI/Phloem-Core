@@ -139,17 +139,22 @@ be safely scrubbed before they are written.
 
 ## Development
 
+The CLI currently sends agent requests to `http://127.0.0.1:5000/chat`. The
+backend base URL is defined in `src/cli/backend.ts`; update it to the deployed
+HTTPS base URL when the backend is ready for production.
+
 ```sh
 npm install
 npm run build
 npm test
 ```
 
-During development, `npm start` starts the CLI from TypeScript. The
-`@earendil-works/pi-tui` terminal UI library is MIT-licensed; see its
-[upstream repository](https://github.com/earendil-works/pi/tree/main/packages/tui)
-for its license and source.
+During development, `npm start` starts the CLI from TypeScript.
 
 ## License
 
-See [LICENSE](./LICENSE).
+The `@earendil-works/pi-tui` terminal UI library is MIT-licensed; see its
+[upstream repository](https://github.com/earendil-works/pi/tree/main/packages/tui)
+for its license and source.
+
+See this project's [LICENSE](./LICENSE).

@@ -105,7 +105,7 @@ export async function runAgentTurn(
   messages: ChatMessage[],
   options: {
     apiUrl: string
-    getAccessToken: () => Promise<string>
+    getAuthToken: () => Promise<string>
     model?: string
     signal?: AbortSignal
     callbacks?: AgentCallbacks
@@ -121,7 +121,7 @@ export async function runAgentTurn(
     throwIfAborted(options.signal)
     const completion = await requestCompletion(messages, {
       apiUrl: options.apiUrl,
-      getAccessToken: options.getAccessToken,
+      getAuthToken: options.getAuthToken,
       model: activeModel,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(callbacks.onTextDelta ? { onTextDelta: callbacks.onTextDelta } : {}),
@@ -445,7 +445,7 @@ async function fetchWithRateLimitRetry(
   requestBody: string,
   options: {
     apiUrl: string
-    getAccessToken: () => Promise<string>
+    getAuthToken: () => Promise<string>
     signal?: AbortSignal
     onRateLimitWait?: (waitMs: number, attempt: number) => void
   },
@@ -453,11 +453,11 @@ async function fetchWithRateLimitRetry(
   for (let attempt = 0; ; attempt += 1) {
     const timeoutSignal = AbortSignal.timeout(120_000)
     const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
-    const accessToken = await options.getAccessToken()
+    const authToken = await options.getAuthToken()
     const response = await fetch(options.apiUrl, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${accessToken}`,
+        authorization: `Bearer ${authToken}`,
         'content-type': 'application/json',
       },
       body: requestBody,
@@ -523,7 +523,7 @@ async function requestCompletion(
   messages: ChatMessage[],
   options: {
     apiUrl: string
-    getAccessToken: () => Promise<string>
+    getAuthToken: () => Promise<string>
     model: string
     signal?: AbortSignal
     onTextDelta?: (text: string) => void
