@@ -72,10 +72,11 @@ Plans created automatically at session end use a readable hostname-based name
 such as `example-com-plan`. If that name already exists, Phloem adds a numeric
 suffix. The agent also has no fixed per-turn tool-call count limit.
 
-Agent requests retain up to 6,000 characters of conversation history by
-default. Recent tool results are kept while they fit; older results are
-summarized as needed. Set `PHLOEM_MAX_CONTEXT_CHARS` to adjust this input
-context budget. It is a character limit, not a token limit.
+Agent requests keep the full conversation history by default: there is no
+input-context character cap and tool results are not summarized. To impose a
+limit, set `PHLOEM_MAX_CONTEXT_CHARS` (input context), `PHLOEM_MAX_TOOL_RESULT_CHARS`
+(individual tool results), or `PHLOEM_MAX_HISTORY_MESSAGES` (message count).
+These are character or count limits, not token limits.
 
 Active browser sessions remain open until `session_end` or CLI shutdown. A
 matching `session_start` reuses the existing session, and active session IDs
@@ -120,12 +121,11 @@ Replay options:
 
 ## Test plans and evidence
 
-Reusable assets are stored in one per-user Phloem data directory, independent
-of the project working directory. Set `PHLOEM_DATA_DIR` to use another absolute
-directory.
+Reusable assets are saved under the directory where Phloem is run. Set
+`PHLOEM_DATA_DIR` to use another absolute directory.
 
 ```text
-<Phloem data directory>/
+<current working directory>/
   plans/schema-2/<name>.json
   runs/<timestamp>-<run-id>.json
   evidence/<run-id>/
