@@ -2,6 +2,7 @@ import { runSavedPlan } from './plans/run-saved-plan.js'
 import { listPlans } from './artifacts/store.js'
 import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } from './cli/agent.js'
 import { clearStoredAuthToken, getOrPromptForAuthToken } from './cli/auth.js'
+import { getChatEndpoint } from './cli/backend.js'
 import { runInteractiveTui } from './cli/tui.js'
 import { closeCliSessions } from './cli/tools.js'
 
@@ -165,7 +166,7 @@ async function runAgentCommand(args: string[]): Promise<number> {
   let authToken: string
   try {
     authToken = await getOrPromptForAuthToken()
-    apiUrl = getHostedApiUrl()
+    apiUrl = getChatEndpoint()
   } catch (error) {
     const message = error instanceof Error ? error.message : 'An unexpected authentication error occurred.'
     process.stderr.write(`Phloem authentication/configuration failed: ${message}\n`)
@@ -196,7 +197,7 @@ async function runAgentCommand(args: string[]): Promise<number> {
   try {
     const response = await runAgentTurn(messages, {
       apiUrl,
-      getAccessToken: async () => authToken,
+      getAuthToken: async () => authToken,
       model: parsed.model,
       callbacks: {
         onTextDelta: (delta) => {
@@ -271,28 +272,6 @@ async function runAuthCommand(command: 'login' | 'logout', args: string[]): Prom
     process.stderr.write(`Phloem ${command} failed: ${message}\n`)
     return 2
   }
-}
-
-function getHostedApiUrl(): string {
-  const value = process.env.PHLOEM_API_URL?.trim()
-  if (!value) {
-    throw new Error('The hosted Phloem API URL is not included in this CLI build yet.')
-  }
-
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch (error) {
-    throw new Error('The hosted Phloem API URL in this build is invalid.', { cause: error })
-  }
-  const localHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && localHosts.has(url.hostname))) {
-    throw new Error('The hosted Phloem API URL must use HTTPS.')
-  }
-  if (url.username || url.password || url.hash) {
-    throw new Error('The hosted Phloem API URL must not contain credentials or a fragment.')
-  }
-  return url.toString()
 }
 
 function parseAgentOptions(args: string[]): ParsedAgentOptions | { error: string } {
