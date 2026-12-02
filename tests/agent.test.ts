@@ -28,13 +28,13 @@ function responseWithEvents(events: string[]): Response {
   }))
 }
 
-function finishSignalEvent(response: string): string {
+function finishSignalEvent(response: string, id = 'finish-call'): string {
   return `data: ${JSON.stringify({
     choices: [{
       delta: {
         tool_calls: [{
           index: 0,
-          id: 'finish-call',
+          id,
           type: 'function',
           function: { name: 'phloem_finish', arguments: JSON.stringify({ response }) },
         }],
@@ -43,14 +43,29 @@ function finishSignalEvent(response: string): string {
   })}\n\n`
 }
 
-function responseWithFinishSignal(events: string[], response: string): Response {
+function responseWithFinishSignal(events: string[], response: string, id?: string): Response {
   const doneIndex = events.findIndex((event) => event.includes('data: [DONE]'))
   if (doneIndex < 0) throw new Error('A finished response must include a [DONE] event.')
   return responseWithEvents([
     ...events.slice(0, doneIndex),
-    finishSignalEvent(response),
+    finishSignalEvent(response, id),
     ...events.slice(doneIndex),
   ])
+}
+
+function directToolCallEvent(name: string, argumentsText: string, id = 'direct-call'): string {
+  return `data: ${JSON.stringify({
+    choices: [{
+      delta: {
+        tool_calls: [{
+          index: 0,
+          id,
+          type: 'function',
+          function: { name, arguments: argumentsText },
+        }],
+      },
+    }],
+  })}\n\n`
 }
 
 const testRequestOptions = {
@@ -108,6 +123,64 @@ test('agent only completes after the explicit finish signal', async (context) =>
   assert.equal(resets, 1)
   assert.equal(messages.at(-1)?.role, 'assistant')
   assert.equal(messages.some((message) => message.role === 'user' && message.content.includes('phloem_finish')), true)
+})
+
+test('agent dispatches direct tool calls and requires failure recovery before finishing', async (context) => {
+  const invalidPlanSaveArguments = JSON.stringify({
+    input: JSON.stringify({
+      name: 'invalid-plan',
+      sessionId: 'cad2f572-8b2f-4325-b4f8-5d6b780ed875',
+      flows: [{
+        id: 'login-flow',
+        steps: [{
+          op: 'fill',
+          target: { role: 'textbox', name: 'Password' },
+          value: 'do-not-display-this',
+          purpose: 'Enter password',
+        }],
+      }],
+    }),
+  })
+  const responses = [
+    responseWithEvents([
+      directToolCallEvent('plan_save', invalidPlanSaveArguments, 'save-call'),
+      'data: [DONE]\n\n',
+    ]),
+    responseWithFinishSignal([
+      'data: [DONE]\n\n',
+    ], 'Plan saving failed.', 'premature-finish'),
+    responseWithFinishSignal([
+      'data: [DONE]\n\n',
+    ], 'Plan saving failed validation; no plan was saved.', 'final-finish'),
+  ]
+  context.mock.method(globalThis, 'fetch', async () => {
+    const response = responses.shift()
+    if (!response) throw new Error('Unexpected extra Groq request in test.')
+    return response
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'save a plan' }]
+  const toolResults: Array<{ name: string; result: unknown; isError: boolean }> = []
+  const displayedArguments: string[] = []
+
+  const response = await runAgentTurn(messages, {
+    ...testRequestOptions,
+    model: 'test-model',
+    callbacks: {
+      onToolCall: (_name, argumentsText) => displayedArguments.push(argumentsText),
+      onToolResult: (name, result, isError) => toolResults.push({ name, result, isError }),
+    },
+  })
+
+  assert.equal(response, 'Plan saving failed validation; no plan was saved.')
+  assert.equal(responses.length, 0)
+  assert.deepEqual(toolResults.map(({ name, isError }) => [name, isError]), [
+    ['plan_save', true],
+    ['phloem_finish', true],
+  ])
+  assert.equal(JSON.stringify(toolResults[0]?.result).includes('unknown Phloem tool call'), false)
+  assert.match(JSON.stringify(toolResults[1]?.result), /previous plan_save call failed/)
+  assert.equal(displayedArguments[0]?.includes('do-not-display-this'), false)
+  assert.match(displayedArguments[0] ?? '', /redacted/)
 })
 
 test('first hosted-backend request stays below 4 KiB and uses the user auth token', async (context) => {

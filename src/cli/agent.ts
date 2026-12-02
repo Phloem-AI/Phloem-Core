@@ -137,6 +137,7 @@ export async function runAgentTurn(
   const suppliedPrompts = messages.flatMap((message) => message.role === 'user' ? [message.content] : [])
   const inheritedSensitiveValues = sensitiveValuesFromPrompts(suppliedPrompts)
   compactHistory(messages)
+  let pendingToolFailure: { toolName: string; reason: string } | undefined
 
   while (true) {
     throwIfAborted(options.signal)
@@ -183,15 +184,23 @@ export async function runAgentTurn(
       throwIfAborted(options.signal)
       if (call.function.name === FINISH_TOOL_NAME) {
         let errorMessage: string | undefined
+        let blockedByPendingFailure = false
         try {
           if (completion.toolCalls.length !== 1) {
             throw new Error('phloem_finish must be the only tool call in its response.')
           }
           if (finishParseError) throw new Error(finishParseError)
           if (finishResponse === undefined) throw new Error('Invalid completion signal.')
+          if (pendingToolFailure) {
+            blockedByPendingFailure = true
+            throw new Error(
+              `The previous ${pendingToolFailure.toolName} call failed: ${pendingToolFailure.reason}. Retry it or report the unresolved failure before finishing.`,
+            )
+          }
         } catch (error) {
           errorMessage = error instanceof Error ? error.message : 'Invalid completion signal.'
         }
+        if (blockedByPendingFailure) pendingToolFailure = undefined
         const finishSucceeded = !errorMessage && finishResponse !== undefined
         const result = finishSucceeded
           ? { finished: true }
@@ -221,13 +230,20 @@ export async function runAgentTurn(
       let result: unknown
       let isError = false
       try {
-        if (call.function.name !== TOOL_ROUTER_NAME) throw new Error('The backend returned an unknown Phloem tool call.')
-        const routedCall = parseRoutedToolCall(call.function.arguments)
-        toolName = routedCall.name
-        argumentsText = JSON.stringify(routedCall.input)
+        let parsedArguments: Record<string, unknown>
+        if (call.function.name === TOOL_ROUTER_NAME) {
+          const routedCall = parseRoutedToolCall(call.function.arguments)
+          toolName = routedCall.name
+          parsedArguments = routedCall.input
+        } else if (availableToolNames.has(call.function.name)) {
+          toolName = call.function.name
+          parsedArguments = parseDirectToolArguments(call.function.arguments)
+        } else {
+          throw new Error(`The backend returned an unknown Phloem tool call "${call.function.name}".`)
+        }
+        argumentsText = JSON.stringify(parsedArguments)
         callbacks.onToolCall?.(toolName, redactToolArguments(argumentsText))
         callbackSent = true
-        const parsedArguments = routedCall.input
         if (toolName === 'session_start') {
           parsedArguments.sensitiveValues = [
             ...new Set([
@@ -241,11 +257,14 @@ export async function runAgentTurn(
         result = await invokeCliTool(toolName, parsedArguments)
       } catch (error) {
         isError = true
+        const reason = error instanceof Error ? error.message : 'An unexpected tool error occurred.'
         result = {
           error: true,
-          reason: error instanceof Error ? error.message : 'An unexpected tool error occurred.',
+          reason,
         }
+        pendingToolFailure = { toolName, reason }
       }
+      if (!isError && pendingToolFailure?.toolName === toolName) pendingToolFailure = undefined
       if (!callbackSent) callbacks.onToolCall?.(toolName, redactToolArguments(argumentsText))
       callbacks.onToolResult?.(toolName, result, isError)
       messages.push({
@@ -455,8 +474,17 @@ function redactToolArguments(value: string): string {
       return
     }
     if (!isRecord(item)) return
-    if (item.type === 'fill' && typeof item.value === 'string') item.value = '[redacted]'
+    if ((item.type === 'fill' || item.op === 'fill') && typeof item.value === 'string') {
+      item.value = '[redacted]'
+    }
     if (Array.isArray(item.sensitiveValues)) item.sensitiveValues = item.sensitiveValues.map(() => '[redacted]')
+    if (typeof item.input === 'string') {
+      try {
+        item.input = JSON.parse(item.input) as unknown
+      } catch {
+        item.input = '[redacted]'
+      }
+    }
     for (const child of Object.values(item)) redact(child)
   }
   redact(parsed)
@@ -509,6 +537,28 @@ function parseRoutedToolCall(value: string): { name: string; input: Record<strin
     throw new Error('The backend must provide a known Phloem tool name and an input object.')
   }
   return { name: parsed.tool, input: parsed.input }
+}
+
+function parseDirectToolArguments(value: string): Record<string, unknown> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch (error) {
+    throw new Error('The backend returned invalid Phloem tool arguments.', { cause: error })
+  }
+  if (!isRecord(parsed)) throw new Error('The backend must provide a Phloem tool input object.')
+  if (Object.keys(parsed).length !== 1 || !Object.hasOwn(parsed, 'input')) return parsed
+
+  let input: unknown = parsed.input
+  if (typeof input === 'string') {
+    try {
+      input = JSON.parse(input)
+    } catch (error) {
+      throw new Error('The backend returned invalid nested Phloem tool arguments.', { cause: error })
+    }
+  }
+  if (!isRecord(input)) throw new Error('The backend must provide a Phloem tool input object.')
+  return input
 }
 
 function parseFinishResponse(value: string): string {
