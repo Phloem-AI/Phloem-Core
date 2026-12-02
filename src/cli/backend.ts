@@ -1,4 +1,4 @@
-export const PHLOEM_API_BASE_URL = 'http://127.0.0.1:5000'
+export const PHLOEM_API_BASE_URL = 'https://server-nine-zeta-55.vercel.app'
 
 export function getChatEndpoint(baseUrl = PHLOEM_API_BASE_URL): string {
   let base: URL

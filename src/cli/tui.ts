@@ -174,8 +174,11 @@ export async function runInteractiveTui(
           },
         },
       })
+      transcript.removeChild(responseText)
+      transcript.addChild(responseText)
       responseContent = finalText
       responseText.setText(finalText)
+      transcriptView.scrollToEnd()
       setStatus('Ready')
     } catch (error) {
       if (activeController.signal.aborted) {
