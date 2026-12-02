@@ -154,6 +154,11 @@ export async function runInteractiveTui(
             responseText.setText(responseContent)
             tui.requestRender()
           },
+          onTextReset: () => {
+            responseContent = ''
+            responseText.setText('')
+            tui.requestRender()
+          },
           onToolCall: (name, argumentsText) => {
             addText(`\u001b[38;5;214mTool call\u001b[0m  ${name}\n${formatToolArguments(name, argumentsText)}\n`)
             setStatus(`Running ${name}…`)
@@ -169,10 +174,8 @@ export async function runInteractiveTui(
           },
         },
       })
-      if (!responseContent && finalText) {
-        responseContent = finalText
-        responseText.setText(finalText)
-      }
+      responseContent = finalText
+      responseText.setText(finalText)
       setStatus('Ready')
     } catch (error) {
       if (activeController.signal.aborted) {

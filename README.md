@@ -72,6 +72,9 @@ in a plan. Run records and evidence are redacted before they are retained.
 Plans created automatically at session end use a readable hostname-based name
 such as `example-com-plan`. If that name already exists, Phloem adds a numeric
 suffix. The agent also has no fixed per-turn tool-call count limit.
+Agent responses have no client-side output-token cap. A turn is complete only
+when the model explicitly signals its final response; exploratory runs must
+include their findings report before completion.
 
 Agent requests keep the full conversation history by default: there is no
 input-context character cap and tool results are not summarized. To impose a

@@ -206,6 +206,9 @@ async function runAgentCommand(args: string[]): Promise<number> {
             process.stdout.write(JSON.stringify({ type: 'text_delta', text: delta }) + '\n')
           }
         },
+        onTextReset: () => {
+          if (parsed.json) process.stdout.write(JSON.stringify({ type: 'text_reset' }) + '\n')
+        },
         onToolCall: (name, argumentsText) => {
           if (parsed.json) process.stdout.write(JSON.stringify({ type: 'tool_call', name, arguments: argumentsText }) + '\n')
         },

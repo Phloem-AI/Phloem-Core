@@ -8,7 +8,6 @@ import process from 'node:process'
 import test from 'node:test'
 import {
   compactHistory,
-  MAX_COMPLETION_TOKENS,
   MAX_CONTEXT_CHARACTERS,
   MAX_TOOL_RESULT_CHARACTERS,
   parseRateLimitWaitMs,
@@ -29,6 +28,31 @@ function responseWithEvents(events: string[]): Response {
   }))
 }
 
+function finishSignalEvent(): string {
+  return `data: ${JSON.stringify({
+    choices: [{
+      delta: {
+        tool_calls: [{
+          index: 0,
+          id: 'finish-call',
+          type: 'function',
+          function: { name: 'phloem_finish', arguments: '{}' },
+        }],
+      },
+    }],
+  })}\n\n`
+}
+
+function responseWithFinishSignal(events: string[]): Response {
+  const doneIndex = events.findIndex((event) => event.includes('data: [DONE]'))
+  if (doneIndex < 0) throw new Error('A finished response must include a [DONE] event.')
+  return responseWithEvents([
+    ...events.slice(0, doneIndex),
+    finishSignalEvent(),
+    ...events.slice(doneIndex),
+  ])
+}
+
 const testRequestOptions = {
   apiUrl: 'https://api.phloem.test/v1/chat/completions',
   getAuthToken: async () => 'user-pat-token',
@@ -40,7 +64,7 @@ test('agent parses streamed backend text across CRLF event boundaries', async (c
     'data: {"choices":[{"delta":{"content":"Phloem"}}]}\r\n\r\n',
     'data: [DONE]\r\n\r\n',
   ]
-  context.mock.method(globalThis, 'fetch', async () => responseWithEvents(chunks))
+  context.mock.method(globalThis, 'fetch', async () => responseWithFinishSignal(chunks))
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
   const deltas: string[] = []
 
@@ -55,6 +79,37 @@ test('agent parses streamed backend text across CRLF event boundaries', async (c
   assert.equal(messages.at(-1)?.role, 'assistant')
 })
 
+test('agent only completes after the explicit finish signal', async (context) => {
+  let calls = 0
+  let resets = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    if (calls === 1) {
+      return responseWithEvents([
+        'data: {"choices":[{"delta":{"content":"An early answer."}}]}\n\n',
+        'data: [DONE]\n\n',
+      ])
+    }
+    return responseWithFinishSignal([
+      'data: {"choices":[{"delta":{"content":"Final findings report."}}]}\n\n',
+      'data: [DONE]\n\n',
+    ])
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
+
+  const response = await runAgentTurn(messages, {
+    ...testRequestOptions,
+    model: 'test-model',
+    callbacks: { onTextReset: () => { resets += 1 } },
+  })
+
+  assert.equal(response, 'Final findings report.')
+  assert.equal(calls, 2)
+  assert.equal(resets, 1)
+  assert.equal(messages.at(-1)?.role, 'assistant')
+  assert.equal(messages.some((message) => message.role === 'user' && message.content.includes('phloem_finish')), true)
+})
+
 test('first hosted-backend request stays below 4 KiB and uses the user auth token', async (context) => {
   let requestBody = ''
   let requestUrl = ''
@@ -63,7 +118,7 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
     requestUrl = String(input)
     requestBody = String(init?.body ?? '')
     authorization = new Headers(init?.headers).get('authorization') ?? ''
-    return responseWithEvents(['data: {"choices":[{"delta":{"content":"Ready."}}]}\n\n', 'data: [DONE]\n\n'])
+    return responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"Ready."}}]}\n\n', 'data: [DONE]\n\n'])
   })
   const messages: ChatMessage[] = [
     { role: 'system', content: SYSTEM_PROMPT },
@@ -80,10 +135,10 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
     max_completion_tokens?: number
     stream_options?: { include_usage?: boolean }
   }
-  assert.equal(body.tools.length, 1)
+  assert.equal(body.tools.length, 2)
   assert.equal(body.tools[0]?.function.name, 'phloem')
-  assert.equal(body.max_completion_tokens, MAX_COMPLETION_TOKENS)
-  assert.ok(MAX_COMPLETION_TOKENS <= 1_024)
+  assert.equal(body.tools[1]?.function.name, 'phloem_finish')
+  assert.equal(body.max_completion_tokens, undefined)
   assert.equal(body.stream_options?.include_usage, true)
 })
 
@@ -112,7 +167,7 @@ test('agent validates tool calls and appends tool results before continuing', as
       }] } }] })}\r\n\r\n`,
       'data: [DONE]\r\n\r\n',
     ]),
-    responseWithEvents([
+    responseWithFinishSignal([
       'data: {"choices":[{"delta":{"content":"No plans yet."}}]}\r\n\r\n',
       'data: [DONE]\r\n\r\n',
     ]),
@@ -163,7 +218,7 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
   })}\r\n\r\n`
   const responses = [
     responseWithEvents([toolCallChunk, 'data: [DONE]\r\n\r\n']),
-    responseWithEvents(['data: {"choices":[{"delta":{"content":"Done."}}]}\n\n', 'data: [DONE]\n\n']),
+    responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"Done."}}]}\n\n', 'data: [DONE]\n\n']),
   ]
   context.mock.method(globalThis, 'fetch', async () => {
     const response = responses.shift()
@@ -185,7 +240,7 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
 })
 
 test('agent reports streamed token usage', async (context) => {
-  context.mock.method(globalThis, 'fetch', async () => responseWithEvents([
+  context.mock.method(globalThis, 'fetch', async () => responseWithFinishSignal([
     'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n',
     'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}\n\n',
     'data: [DONE]\n\n',
@@ -228,7 +283,7 @@ test('agent waits for the stated delay and retries a 429 once', async (context) 
         error: { message: 'Rate limit reached. Please try again in 0.01s.' },
       }), { status: 429, headers: { 'content-type': 'application/json' } })
     }
-    return responseWithEvents([
+    return responseWithFinishSignal([
       'data: {"choices":[{"delta":{"content":"Recovered"}}]}\n\n',
       'data: [DONE]\n\n',
     ])
@@ -431,7 +486,7 @@ test('agent permits more than 24 tool calls in one response', async (context) =>
   const chunk = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls } }] })}\r\n\r\n`
   const responses = [
     responseWithEvents([chunk, 'data: [DONE]\r\n\r\n']),
-    responseWithEvents(['data: {"choices":[{"delta":{"content":"All calls completed."}}]}\n\n', 'data: [DONE]\n\n']),
+    responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"All calls completed."}}]}\n\n', 'data: [DONE]\n\n']),
   ]
   context.mock.method(globalThis, 'fetch', async () => {
     const response = responses.shift()
@@ -467,7 +522,7 @@ test('agent permits more than 24 tool rounds in one turn', async (context) => {
         'data: [DONE]\n\n',
       ])
     }
-    return responseWithEvents([
+    return responseWithFinishSignal([
       'data: {"choices":[{"delta":{"content":"Completed after 25 tool rounds."}}]}\n\n',
       'data: [DONE]\n\n',
     ])
