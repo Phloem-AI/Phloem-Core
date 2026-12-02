@@ -181,6 +181,15 @@ test('agent dispatches direct tool calls and requires failure recovery before fi
   assert.match(JSON.stringify(toolResults[1]?.result), /previous plan_save call failed/)
   assert.equal(displayedArguments[0]?.includes('do-not-display-this'), false)
   assert.match(displayedArguments[0] ?? '', /redacted/)
+  const actionMessage = messages.find(
+    (message): message is Extract<ChatMessage, { role: 'assistant' }> =>
+      message.role === 'assistant' && message.tool_calls?.some((call) => call.id === 'save-call') === true,
+  )
+  const savedCall = actionMessage?.role === 'assistant'
+    ? actionMessage.tool_calls?.find((call) => call.id === 'save-call')
+    : undefined
+  assert.equal(savedCall?.function.name, 'phloem')
+  assert.equal(JSON.parse(savedCall?.function.arguments ?? '{}').tool, 'plan_save')
 })
 
 test('first hosted-backend request stays below 4 KiB and uses the user auth token', async (context) => {
@@ -204,13 +213,16 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
   assert.equal(authorization, 'Bearer user-pat-token')
   assert.ok(Buffer.byteLength(requestBody, 'utf8') <= 4_096)
   const body = JSON.parse(requestBody) as {
-    tools: Array<{ function: { name: string } }>
+    tools: Array<{ function: { name: string; description: string } }>
     max_completion_tokens?: number
     stream_options?: { include_usage?: boolean }
   }
   assert.equal(body.tools.length, 2)
   assert.equal(body.tools[0]?.function.name, 'phloem')
   assert.equal(body.tools[1]?.function.name, 'phloem_finish')
+  assert.match(body.tools[0]?.function.description ?? '', /Call this function only/)
+  assert.match(body.tools[0]?.function.description ?? '', /plan_save.*exactly one source/)
+  assert.match(body.tools[0]?.function.description ?? '', /session_end.*call when finished/)
   assert.equal(body.max_completion_tokens, undefined)
   assert.equal(body.stream_options?.include_usage, true)
 })
@@ -291,7 +303,16 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
   })}\r\n\r\n`
   const responses = [
     responseWithEvents([toolCallChunk, 'data: [DONE]\r\n\r\n']),
-    responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"Done."}}]}\n\n', 'data: [DONE]\n\n'], 'Done.'),
+    responseWithFinishSignal(
+      ['data: {"choices":[{"delta":{"content":"Done."}}]}\n\n', 'data: [DONE]\n\n'],
+      'Done.',
+      'rejected-finish',
+    ),
+    responseWithFinishSignal(
+      ['data: {"choices":[{"delta":{"content":"Done."}}]}\n\n', 'data: [DONE]\n\n'],
+      'Done.',
+      'actual-finish',
+    ),
   ]
   context.mock.method(globalThis, 'fetch', async () => {
     const response = responses.shift()
@@ -304,12 +325,17 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
   await runAgentTurn(messages, {
     ...testRequestOptions,
     model: 'test-model',
-    callbacks: { onToolCall: (_name, args) => displayedArguments.push(args) },
+    callbacks: {
+      onToolCall: (name, args) => {
+        if (name === 'browser_act') displayedArguments.push(args)
+      },
+    },
   })
 
   assert.equal(displayedArguments.length, 1)
   assert.equal(displayedArguments[0]?.includes('do-not-display-this'), false)
   assert.equal(JSON.parse(displayedArguments[0]!).op.value, '[redacted]')
+  assert.equal(responses.length, 0)
 })
 
 test('agent reports streamed token usage', async (context) => {

@@ -32,13 +32,28 @@ export const TOOL_SIGNATURES: Record<string, string> = {
   health_sweep: 'health_sweep(sessionId|url, includeA11y?, maxPages?)',
 }
 
+const TOOL_PURPOSES: Record<string, string> = {
+  session_start: 'Open/reuse a browser; returns sessionId and first snapshot.',
+  observe: 'Read the current page; waitMs may be 0-60000.',
+  browser_act: 'Perform one supported action and return a fresh snapshot; no JavaScript.',
+  download_list: 'List captured downloads.',
+  download_read: 'Read download bytes in base64 chunks up to 64 KiB.',
+  assert: 'Run deterministic page and browser-health checks; report each result.',
+  plan_save: 'Save from exactly one source. Flow steps need {op:{type,...},purpose}; observe is not replayable.',
+  plan_list: 'List saved plans.',
+  plan_run: 'Replay a saved plan without model decisions; maxSteps is capped at 500.',
+  session_end: 'Close session, auto-save actions, replay queued bugs; call when finished.',
+  bug_report: 'Queue a reproduction for session_end to replay; max 10 per session.',
+  health_sweep: 'Check page health; optionally scan accessibility; maxPages is 1-50.',
+}
+
 export const TOOL_ROUTER = {
   type: 'function',
   function: {
     name: TOOL_ROUTER_NAME,
     description: [
-      'Route one Phloem action. Set tool and input.',
-      ...availableTools.map(({ name }) => TOOL_SIGNATURES[name] ?? `${name}(...)`),
+      'Call this function only. Put one action name in tool and its arguments as a JSON object in input; never call an action name as a function or stringify input.',
+      ...availableTools.map(({ name }) => `${TOOL_SIGNATURES[name] ?? `${name}(...)`} — ${TOOL_PURPOSES[name] ?? ''}`),
     ].join('\n'),
     parameters: {
       type: 'object',
@@ -177,7 +192,7 @@ export async function runAgentTurn(
     messages.push({
       role: 'assistant',
       content: finishResponse !== undefined ? null : completion.content ?? null,
-      tool_calls: completion.toolCalls,
+      tool_calls: completion.toolCalls.map(normalizeToolCallForHistory),
     })
 
     for (const call of completion.toolCalls) {
@@ -239,7 +254,7 @@ export async function runAgentTurn(
           toolName = call.function.name
           parsedArguments = parseDirectToolArguments(call.function.arguments)
         } else {
-          throw new Error(`The backend returned an unknown Phloem tool call "${call.function.name}".`)
+          throw new Error(`The model requested an unsupported Phloem tool "${call.function.name}".`)
         }
         argumentsText = JSON.stringify(parsedArguments)
         callbacks.onToolCall?.(toolName, redactToolArguments(argumentsText))
@@ -264,7 +279,14 @@ export async function runAgentTurn(
         }
         pendingToolFailure = { toolName, reason }
       }
-      if (!isError && pendingToolFailure?.toolName === toolName) pendingToolFailure = undefined
+      if (!isError && toolName === 'browser_act' && isRecord(result) && result.ok === false) {
+        pendingToolFailure = {
+          toolName,
+          reason: typeof result.reason === 'string' ? result.reason : 'The browser operation failed.',
+        }
+      } else if (!isError && pendingToolFailure?.toolName === toolName) {
+        pendingToolFailure = undefined
+      }
       if (!callbackSent) callbacks.onToolCall?.(toolName, redactToolArguments(argumentsText))
       callbacks.onToolResult?.(toolName, result, isError)
       messages.push({
@@ -526,7 +548,7 @@ function parseRoutedToolCall(value: string): { name: string; input: Record<strin
   try {
     parsed = JSON.parse(value)
   } catch (error) {
-    throw new Error('The backend returned invalid Phloem tool arguments.', { cause: error })
+    throw new Error('The model returned invalid Phloem tool arguments.', { cause: error })
   }
   if (
     !isRecord(parsed) ||
@@ -534,9 +556,33 @@ function parseRoutedToolCall(value: string): { name: string; input: Record<strin
     !availableToolNames.has(parsed.tool) ||
     !isRecord(parsed.input)
   ) {
-    throw new Error('The backend must provide a known Phloem tool name and an input object.')
+    throw new Error('The model must provide a known Phloem tool name and an input object.')
   }
   return { name: parsed.tool, input: parsed.input }
+}
+
+function normalizeToolCallForHistory(call: ToolCall): ToolCall {
+  if (
+    call.function.name === TOOL_ROUTER_NAME ||
+    call.function.name === FINISH_TOOL_NAME ||
+    !availableToolNames.has(call.function.name)
+  ) {
+    return call
+  }
+  let input: Record<string, unknown> = {}
+  try {
+    input = parseDirectToolArguments(call.function.arguments)
+  } catch {
+    // Keep an invalid direct call in the transcript as an empty routed input.
+  }
+  return {
+    ...call,
+    function: {
+      ...call.function,
+      name: TOOL_ROUTER_NAME,
+      arguments: JSON.stringify({ tool: call.function.name, input }),
+    },
+  }
 }
 
 function parseDirectToolArguments(value: string): Record<string, unknown> {
@@ -544,9 +590,9 @@ function parseDirectToolArguments(value: string): Record<string, unknown> {
   try {
     parsed = JSON.parse(value)
   } catch (error) {
-    throw new Error('The backend returned invalid Phloem tool arguments.', { cause: error })
+    throw new Error('The model returned invalid Phloem tool arguments.', { cause: error })
   }
-  if (!isRecord(parsed)) throw new Error('The backend must provide a Phloem tool input object.')
+  if (!isRecord(parsed)) throw new Error('The model must provide a Phloem tool input object.')
   if (Object.keys(parsed).length !== 1 || !Object.hasOwn(parsed, 'input')) return parsed
 
   let input: unknown = parsed.input
@@ -554,10 +600,10 @@ function parseDirectToolArguments(value: string): Record<string, unknown> {
     try {
       input = JSON.parse(input)
     } catch (error) {
-      throw new Error('The backend returned invalid nested Phloem tool arguments.', { cause: error })
+      throw new Error('The model returned invalid nested Phloem tool arguments.', { cause: error })
     }
   }
-  if (!isRecord(input)) throw new Error('The backend must provide a Phloem tool input object.')
+  if (!isRecord(input)) throw new Error('The model must provide a Phloem tool input object.')
   return input
 }
 
@@ -566,7 +612,7 @@ function parseFinishResponse(value: string): string {
   try {
     parsed = JSON.parse(value)
   } catch (error) {
-    throw new Error('The backend returned invalid phloem_finish arguments.', { cause: error })
+    throw new Error('The model returned invalid phloem_finish arguments.', { cause: error })
   }
   if (!isRecord(parsed) || typeof parsed.response !== 'string' || !parsed.response.trim()) {
     throw new Error('phloem_finish requires a non-empty response.')
