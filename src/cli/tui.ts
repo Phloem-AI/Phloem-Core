@@ -7,9 +7,11 @@ import {
   TuiAltScreen,
   VStack,
   matchesKey,
+  type Markdown,
   type EditorTheme,
 } from '@earendil-works/pi-tui'
 import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } from './agent.js'
+import { createMarkdownComponent } from './markdown.js'
 import { closeCliSessions, invokeCliTool, reapCliSessions } from './tools.js'
 
 const DISCLAIMER =
@@ -45,7 +47,7 @@ export async function runInteractiveTui(
     overscroll: 'chain',
     scrollbar: 'auto',
   })
-  const status = new Text(`Phloem · ${model}`)
+  const status = new Text('Ready')
   const footer = new Text('\u001b[2mEnter send · Ctrl+C cancel/exit · /help commands\u001b[0m')
   const editor = new Editor(tui, editorTheme, { paddingX: 1, autocompleteMaxVisible: 8 })
   const root = new VStack([
@@ -59,7 +61,6 @@ export async function runInteractiveTui(
 
   const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }]
   const queue: string[] = []
-  let usageLabel = ''
   let running = false
   let closing = false
   let activeController: AbortController | undefined
@@ -135,19 +136,27 @@ export async function runInteractiveTui(
 
     messages.push({ role: 'user', content: trimmed })
     addText(`\u001b[1;38;5;220mYou\u001b[0m  ${trimmed}\n`)
-    const responseText = addText('\u001b[1;38;5;39mPhloem\u001b[0m  ')
+    addText('\u001b[1;38;5;39mPhloem\u001b[0m\n')
+    const responseText: Markdown = createMarkdownComponent('')
+    transcript.addChild(responseText)
     let responseContent = ''
     activeController = new AbortController()
-    setStatus(`Thinking · ${model}`)
+    setStatus('Thinking')
     try {
       const finalText = await runAgentTurn(messages, {
         apiUrl,
         getAuthToken,
+        model,
         signal: activeController.signal,
         callbacks: {
           onTextDelta: (delta) => {
             responseContent += delta
-            responseText.setText(`\u001b[1;38;5;39mPhloem\u001b[0m  ${responseContent}`)
+            responseText.setText(responseContent)
+            tui.requestRender()
+          },
+          onTextReset: () => {
+            responseContent = ''
+            responseText.setText('')
             tui.requestRender()
           },
           onToolCall: (name, argumentsText) => {
@@ -158,12 +167,6 @@ export async function runInteractiveTui(
             const output = formatToolResult(result)
             addText(`${isError ? '\u001b[31m' : '\u001b[2m'}${name} result${isError ? ' · error' : ''}\u001b[0m\n${output}\n`)
           },
-          onUsage: (usage) => {
-            const input = usage.prompt_tokens
-            const output = usage.completion_tokens
-            if (input === undefined && output === undefined) return
-            usageLabel = ` · ${input ?? '?'} in / ${output ?? '?'} out`
-          },
           onRateLimitWait: (waitMs) => {
             const seconds = (waitMs / 1000).toFixed(1)
             addText(`\u001b[33mHosted AI rate limit reached; retrying in ${seconds}s\u001b[0m\n`)
@@ -171,18 +174,16 @@ export async function runInteractiveTui(
           },
         },
       })
-      if (!responseContent && finalText) {
-        responseContent = finalText
-        responseText.setText(`\u001b[1;38;5;39mPhloem\u001b[0m  ${finalText}`)
-      }
-      setStatus(`Ready · ${model}${usageLabel}`)
+      responseContent = finalText
+      responseText.setText(finalText)
+      setStatus('Ready')
     } catch (error) {
       if (activeController.signal.aborted) {
         addText('\u001b[33mResponse cancelled. The browser session remains available.\u001b[0m\n')
-        setStatus(`Cancelled · ${model}`)
+        setStatus('Cancelled')
       } else {
         addText(`\u001b[31mRequest failed: ${errorMessage(error)}\u001b[0m\n`)
-        setStatus(`Error · ${model}`)
+        setStatus('Error')
       }
     } finally {
       activeController = undefined
@@ -197,7 +198,7 @@ export async function runInteractiveTui(
       while (queue.length && !closing) await handlePrompt(queue.shift()!)
     } finally {
       running = false
-      if (!closing) setStatus(`Ready · ${model}${usageLabel}`)
+      if (!closing) setStatus('Ready')
     }
   }
 

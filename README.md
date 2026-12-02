@@ -40,16 +40,17 @@ You can also run it without a global install:
 npx -y phloem-ai
 ```
 
-The default model ID is `qwen/qwen3.8-27b`. Pass `--model <id>` to select a
-different model supported by the hosted backend.
+Pass `--model <id>` to select a model supported by the hosted backend.
 
 ## Interactive TUI
 
-Describe the website and what you want to test. Phloem can open and inspect a
-browser session, perform supported operations, evaluate assertions, inspect
-downloads, run health and accessibility checks, record bug reproductions, and
-save reusable plans. The TUI displays the conversation, tool calls, results,
-and current model.
+Describe the website and what you want to test. Phloem only handles website and
+web-app testing requests. It can open and inspect a browser session, perform
+supported operations, evaluate assertions, inspect downloads, run health and
+accessibility checks, record bug reproductions, and save reusable plans. The
+TUI renders assistant responses as Markdown and displays tool calls and results.
+Exploratory runs end with a report of findings, evidence, and recommended next
+steps.
 
 - Press **Enter** to submit a prompt.
 - Press **Ctrl+C** during a request to cancel it; press it again while idle to
@@ -71,6 +72,9 @@ in a plan. Run records and evidence are redacted before they are retained.
 Plans created automatically at session end use a readable hostname-based name
 such as `example-com-plan`. If that name already exists, Phloem adds a numeric
 suffix. The agent also has no fixed per-turn tool-call count limit.
+Agent responses have no client-side output-token cap. A turn is complete only
+when the model explicitly signals its final response; exploratory runs must
+include their findings report before completion.
 
 Agent requests keep the full conversation history by default: there is no
 input-context character cap and tool results are not summarized. To impose a
