@@ -4,6 +4,7 @@ import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } fro
 import { clearStoredAuthToken, getOrPromptForAuthToken } from './cli/auth.js'
 import { getChatEndpoint } from './cli/backend.js'
 import { runInteractiveTui } from './cli/tui.js'
+import { renderMarkdown } from './cli/markdown.js'
 import { closeCliSessions } from './cli/tools.js'
 
 const HELP = `Phloem-AI
@@ -17,7 +18,7 @@ Usage:
 Agent options:
   login                    Paste or replace your Phloem auth token
   logout                   Remove the saved Phloem auth token
-  --model <id>             Hosted model (default: qwen/qwen3.8-27b)
+  --model <id>             Hosted model
   --print, -p <prompt>      Run one agent request and print the response
   --json                   Emit JSONL events for a non-interactive run
 
@@ -203,8 +204,6 @@ async function runAgentCommand(args: string[]): Promise<number> {
         onTextDelta: (delta) => {
           if (parsed.json) {
             process.stdout.write(JSON.stringify({ type: 'text_delta', text: delta }) + '\n')
-          } else {
-            process.stdout.write(delta)
           }
         },
         onToolCall: (name, argumentsText) => {
@@ -212,9 +211,6 @@ async function runAgentCommand(args: string[]): Promise<number> {
         },
         onToolResult: (name, result, isError) => {
           if (parsed.json) process.stdout.write(JSON.stringify({ type: 'tool_result', name, result, isError }) + '\n')
-        },
-        onUsage: (usage) => {
-          if (parsed.json) process.stdout.write(JSON.stringify({ type: 'usage', ...usage }) + '\n')
         },
         onRateLimitWait: (waitMs) => {
           if (parsed.json) {
@@ -226,9 +222,9 @@ async function runAgentCommand(args: string[]): Promise<number> {
       },
     })
     if (parsed.json) {
-      process.stdout.write(JSON.stringify({ type: 'done', model: parsed.model, response }) + '\n')
+      process.stdout.write(JSON.stringify({ type: 'done', response }) + '\n')
     } else {
-      process.stdout.write('\n')
+      process.stdout.write(`${renderMarkdown(response)}\n`)
     }
     return 0
   } catch (error) {
