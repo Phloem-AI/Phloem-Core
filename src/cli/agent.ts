@@ -161,13 +161,14 @@ export async function runAgentTurn(
       continue
     }
 
+    const finishCall = completion.toolCalls[0]
     const finishOnlyCompletion =
-      completion.toolCalls.length === 1 && completion.toolCalls[0]?.function.name === FINISH_TOOL_NAME
+      completion.toolCalls.length === 1 && finishCall?.function.name === FINISH_TOOL_NAME
     let finishResponse: string | undefined
     let finishParseError: string | undefined
-    if (finishOnlyCompletion) {
+    if (finishOnlyCompletion && finishCall) {
       try {
-        finishResponse = parseFinishResponse(completion.toolCalls[0]!.function.arguments)
+        finishResponse = parseFinishResponse(finishCall.function.arguments)
       } catch (error) {
         finishParseError = error instanceof Error ? error.message : 'Invalid completion signal.'
       }
@@ -191,9 +192,12 @@ export async function runAgentTurn(
         } catch (error) {
           errorMessage = error instanceof Error ? error.message : 'Invalid completion signal.'
         }
-        const result = errorMessage ? { error: true, reason: errorMessage } : { finished: true }
-        if (errorMessage) {
-          callbacks.onToolCall?.(FINISH_TOOL_NAME, call.function.arguments)
+        const finishSucceeded = !errorMessage && finishResponse !== undefined
+        const result = finishSucceeded
+          ? { finished: true }
+          : { error: true, reason: errorMessage ?? 'Invalid completion signal.' }
+        if (!finishSucceeded) {
+          callbacks.onToolCall?.(FINISH_TOOL_NAME, '{}')
           callbacks.onToolResult?.(FINISH_TOOL_NAME, result, true)
         }
         messages.push({
@@ -202,11 +206,11 @@ export async function runAgentTurn(
           content: serializeToolResult(result),
         })
         compactHistory(messages)
-        if (!errorMessage) {
-          messages.push({ role: 'assistant', content: finishResponse! })
+        if (finishSucceeded && finishResponse !== undefined) {
+          messages.push({ role: 'assistant', content: finishResponse })
           compactHistory(messages)
           trimHistory(messages)
-          return finishResponse!
+          return finishResponse
         }
         continue
       }

@@ -28,7 +28,7 @@ function responseWithEvents(events: string[]): Response {
   }))
 }
 
-function finishSignalEvent(): string {
+function finishSignalEvent(response: string): string {
   return `data: ${JSON.stringify({
     choices: [{
       delta: {
@@ -36,19 +36,19 @@ function finishSignalEvent(): string {
           index: 0,
           id: 'finish-call',
           type: 'function',
-          function: { name: 'phloem_finish', arguments: '{}' },
+          function: { name: 'phloem_finish', arguments: JSON.stringify({ response }) },
         }],
       },
     }],
   })}\n\n`
 }
 
-function responseWithFinishSignal(events: string[]): Response {
+function responseWithFinishSignal(events: string[], response: string): Response {
   const doneIndex = events.findIndex((event) => event.includes('data: [DONE]'))
   if (doneIndex < 0) throw new Error('A finished response must include a [DONE] event.')
   return responseWithEvents([
     ...events.slice(0, doneIndex),
-    finishSignalEvent(),
+    finishSignalEvent(response),
     ...events.slice(doneIndex),
   ])
 }
@@ -64,7 +64,7 @@ test('agent parses streamed backend text across CRLF event boundaries', async (c
     'data: {"choices":[{"delta":{"content":"Phloem"}}]}\r\n\r\n',
     'data: [DONE]\r\n\r\n',
   ]
-  context.mock.method(globalThis, 'fetch', async () => responseWithFinishSignal(chunks))
+  context.mock.method(globalThis, 'fetch', async () => responseWithFinishSignal(chunks, 'Hello Phloem'))
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
   const deltas: string[] = []
 
@@ -91,9 +91,9 @@ test('agent only completes after the explicit finish signal', async (context) =>
       ])
     }
     return responseWithFinishSignal([
-      'data: {"choices":[{"delta":{"content":"Final findings report."}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"Draft response."}}]}\n\n',
       'data: [DONE]\n\n',
-    ])
+    ], 'Final findings report.')
   })
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
 
@@ -118,7 +118,7 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
     requestUrl = String(input)
     requestBody = String(init?.body ?? '')
     authorization = new Headers(init?.headers).get('authorization') ?? ''
-    return responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"Ready."}}]}\n\n', 'data: [DONE]\n\n'])
+    return responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"Ready."}}]}\n\n', 'data: [DONE]\n\n'], 'Ready.')
   })
   const messages: ChatMessage[] = [
     { role: 'system', content: SYSTEM_PROMPT },
@@ -170,7 +170,7 @@ test('agent validates tool calls and appends tool results before continuing', as
     responseWithFinishSignal([
       'data: {"choices":[{"delta":{"content":"No plans yet."}}]}\r\n\r\n',
       'data: [DONE]\r\n\r\n',
-    ]),
+    ], 'No plans yet.'),
   ]
   context.mock.method(globalThis, 'fetch', async () => {
     const response = responses.shift()
@@ -218,7 +218,7 @@ test('agent redacts sensitive browser fill values before display callbacks', asy
   })}\r\n\r\n`
   const responses = [
     responseWithEvents([toolCallChunk, 'data: [DONE]\r\n\r\n']),
-    responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"Done."}}]}\n\n', 'data: [DONE]\n\n']),
+    responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"Done."}}]}\n\n', 'data: [DONE]\n\n'], 'Done.'),
   ]
   context.mock.method(globalThis, 'fetch', async () => {
     const response = responses.shift()
@@ -244,7 +244,7 @@ test('agent reports streamed token usage', async (context) => {
     'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n',
     'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}\n\n',
     'data: [DONE]\n\n',
-  ]))
+  ], 'Hi'))
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
   let usage: unknown
 
@@ -286,7 +286,7 @@ test('agent waits for the stated delay and retries a 429 once', async (context) 
     return responseWithFinishSignal([
       'data: {"choices":[{"delta":{"content":"Recovered"}}]}\n\n',
       'data: [DONE]\n\n',
-    ])
+    ], 'Recovered')
   })
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }]
   const waits: Array<{ waitMs: number; attempt: number }> = []
@@ -486,7 +486,7 @@ test('agent permits more than 24 tool calls in one response', async (context) =>
   const chunk = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls } }] })}\r\n\r\n`
   const responses = [
     responseWithEvents([chunk, 'data: [DONE]\r\n\r\n']),
-    responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"All calls completed."}}]}\n\n', 'data: [DONE]\n\n']),
+    responseWithFinishSignal(['data: {"choices":[{"delta":{"content":"All calls completed."}}]}\n\n', 'data: [DONE]\n\n'], 'All calls completed.'),
   ]
   context.mock.method(globalThis, 'fetch', async () => {
     const response = responses.shift()
@@ -525,7 +525,7 @@ test('agent permits more than 24 tool rounds in one turn', async (context) => {
     return responseWithFinishSignal([
       'data: {"choices":[{"delta":{"content":"Completed after 25 tool rounds."}}]}\n\n',
       'data: [DONE]\n\n',
-    ])
+    ], 'Completed after 25 tool rounds.')
   })
   const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'keep checking plans' }]
 
