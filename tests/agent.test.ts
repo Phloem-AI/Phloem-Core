@@ -125,6 +125,32 @@ test('agent only completes after the explicit finish signal', async (context) =>
   assert.equal(messages.some((message) => message.role === 'user' && message.content.includes('phloem_finish')), true)
 })
 
+test('agent surfaces repeated text-only responses instead of retrying forever', async (context) => {
+  const repeatedResponse = 'Please provide the website URL and testing objective.'
+  let calls = 0
+  let resets = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    return responseWithEvents([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: repeatedResponse } }] })}\n\n`,
+      'data: [DONE]\n\n',
+    ])
+  })
+  const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: 'Hi' }]
+
+  const response = await runAgentTurn(messages, {
+    ...testRequestOptions,
+    model: 'test-model',
+    callbacks: { onTextReset: () => { resets += 1 } },
+  })
+
+  assert.equal(calls, 2)
+  assert.equal(resets, 1)
+  assert.equal(response, `${repeatedResponse}\n\n[Phloem warning: the model did not signal completion; this response may be incomplete.]`)
+  assert.equal(messages.at(-1)?.role, 'assistant')
+  assert.equal(messages.at(-1)?.content, response)
+})
+
 test('agent dispatches direct tool calls and requires failure recovery before finishing', async (context) => {
   const invalidPlanSaveArguments = JSON.stringify({
     input: JSON.stringify({
@@ -213,6 +239,7 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
   assert.equal(authorization, 'Bearer user-pat-token')
   assert.ok(Buffer.byteLength(requestBody, 'utf8') <= 4_096)
   const body = JSON.parse(requestBody) as {
+    messages: Array<{ role: string; content: string }>
     tools: Array<{ function: { name: string; description: string } }>
     max_completion_tokens?: number
     stream_options?: { include_usage?: boolean }
@@ -220,9 +247,11 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
   assert.equal(body.tools.length, 2)
   assert.equal(body.tools[0]?.function.name, 'phloem')
   assert.equal(body.tools[1]?.function.name, 'phloem_finish')
+  assert.match(body.messages[0]?.content ?? '', /session is not needed to clarify or decline/)
   assert.match(body.tools[0]?.function.description ?? '', /Call this function only/)
   assert.match(body.tools[0]?.function.description ?? '', /plan_save.*exactly one source/)
   assert.match(body.tools[0]?.function.description ?? '', /session_end.*call when finished/)
+  assert.match(body.tools[1]?.function.description ?? '', /clarifications or refusals without a session/)
   assert.equal(body.max_completion_tokens, undefined)
   assert.equal(body.stream_options?.include_usage, true)
 })
