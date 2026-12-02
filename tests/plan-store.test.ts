@@ -86,7 +86,7 @@ test('savePlan rejects schemaVersion mismatches with an actionable error', async
   )
 })
 
-test('artifacts are stored under the configured global directory, not the current project', async () => {
+test('PHLOEM_DATA_DIR overrides the default artifact directory', async () => {
   const project = join(sandbox, 'another-project')
   mkdirSync(project)
   process.chdir(project)
@@ -96,6 +96,17 @@ test('artifacts are stored under the configured global directory, not the curren
     assert.ok(readFileSync(join(getArtifactDirectory(), saved.path), 'utf8').includes('"name": "global-location"'))
   } finally {
     process.chdir(sandbox)
+  }
+})
+
+test('the default artifact directory is the directory where Phloem is running', () => {
+  const previous = process.env.PHLOEM_DATA_DIR
+  delete process.env.PHLOEM_DATA_DIR
+  try {
+    assert.equal(getArtifactDirectory(), process.cwd())
+  } finally {
+    if (previous === undefined) delete process.env.PHLOEM_DATA_DIR
+    else process.env.PHLOEM_DATA_DIR = previous
   }
 })
 

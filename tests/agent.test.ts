@@ -333,7 +333,7 @@ test('agent cancellation interrupts the rate-limit wait without retrying', async
   assert.equal(calls, 1)
 })
 
-test('history compaction keeps requests small and preserves tool-call pairing', () => {
+test('uncapped history retains every tool result and preserves tool-call pairing', () => {
   const messages: ChatMessage[] = [
     { role: 'system', content: 'system' },
     { role: 'user', content: 'test' },
@@ -363,10 +363,12 @@ test('history compaction keeps requests small and preserves tool-call pairing', 
 
   compactHistory(messages)
 
-  assert.ok(JSON.stringify(messages).length <= MAX_CONTEXT_CHARACTERS)
-  assert.ok(messages.some((message) => message.role === 'tool' && message.content.includes('"evicted":true')))
+  assert.equal(MAX_CONTEXT_CHARACTERS, Number.POSITIVE_INFINITY)
+  assert.equal(messages.some((message) => message.role === 'tool' && message.content.includes('"evicted":true')), false)
+  const oldestResult = messages.find((message) => message.role === 'tool' && message.tool_call_id === 'call-0')
+  assert.ok(oldestResult?.role === 'tool' && oldestResult.content.includes('Page 0'))
   const latestResult = messages.find((message) => message.role === 'tool' && message.tool_call_id === 'call-9')
-  assert.ok(latestResult?.role === 'tool' && !latestResult.content.includes('"evicted":true'))
+  assert.ok(latestResult?.role === 'tool' && latestResult.content.includes('Page 9'))
   const toolIds = new Set(messages.flatMap((message) => (message.role === 'tool' ? [message.tool_call_id] : [])))
   for (const message of messages) {
     if (message.role !== 'assistant' || !message.tool_calls) continue
@@ -374,7 +376,7 @@ test('history compaction keeps requests small and preserves tool-call pairing', 
   }
 })
 
-test('history compaction keeps recent tool results while they fit the context budget', () => {
+test('uncapped history keeps every recent tool result', () => {
   const messages: ChatMessage[] = [
     { role: 'system', content: 'system' },
     { role: 'user', content: 'Check the page and report what changed.' },
@@ -399,22 +401,24 @@ test('history compaction keeps recent tool results while they fit the context bu
 
   compactHistory(messages)
 
-  assert.ok(JSON.stringify(messages).length <= MAX_CONTEXT_CHARACTERS)
+  assert.equal(messages.some((message) => message.role === 'tool' && message.content.includes('"evicted":true')), false)
   for (let index = 0; index < 3; index += 1) {
     const result = messages.find((message) => message.role === 'tool' && message.tool_call_id === `recent-${index}`)
-    assert.ok(result?.role === 'tool' && !result.content.includes('"evicted":true'))
+    assert.ok(result?.role === 'tool' && result.content.includes(`observation-${index}`))
   }
 })
 
-test('tool results are truncated structurally into valid JSON', () => {
+test('tool results keep their full payload when no result cap is set', () => {
   const serialized = serializeToolResult({
     url: 'https://example.test',
     text: 'x'.repeat(5_000),
     items: Array.from({ length: 100 }, (_, index) => index),
   })
 
-  assert.ok(serialized.length <= MAX_TOOL_RESULT_CHARACTERS)
-  assert.equal(typeof JSON.parse(serialized), 'object')
+  assert.equal(MAX_TOOL_RESULT_CHARACTERS, Number.POSITIVE_INFINITY)
+  const parsed = JSON.parse(serialized) as { text: string; items: number[] }
+  assert.equal(parsed.text.length, 5_000)
+  assert.equal(parsed.items.length, 100)
 })
 
 test('agent permits more than 24 tool calls in one response', async (context) => {

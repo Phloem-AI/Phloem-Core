@@ -2,14 +2,15 @@ import { getCliActiveSessions, getCliTools, invokeCliTool, sensitiveValuesFromPr
 
 const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
 export const MAX_COMPLETION_TOKENS = readPositiveInt('PHLOEM_MAX_OUTPUT_TOKENS', 900)
-export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', 6_000)
-export const MAX_TOOL_RESULT_CHARACTERS = readPositiveInt('PHLOEM_MAX_TOOL_RESULT_CHARS', 1_400)
+// No input-context cap by default: keep every tool result and exchange so the
+// model can see what it has already done. Set the env vars to impose a cap.
+export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', Number.POSITIVE_INFINITY)
+export const MAX_TOOL_RESULT_CHARACTERS = readPositiveInt('PHLOEM_MAX_TOOL_RESULT_CHARS', Number.POSITIVE_INFINITY)
 const MAX_RATE_LIMIT_RETRIES = 1
 const DEFAULT_RATE_LIMIT_WAIT_MS = 10_000
 const MAX_RATE_LIMIT_WAIT_MS = 120_000
 const RATE_LIMIT_WAIT_BUFFER_MS = 250
-const MAX_HISTORY_MESSAGES = 40
-const MAX_ASSISTANT_HISTORY_CHARACTERS = 400
+const MAX_HISTORY_MESSAGES = readPositiveInt('PHLOEM_MAX_HISTORY_MESSAGES', Number.POSITIVE_INFINITY)
 const MAX_ASSISTANT_TOOL_CONTENT_CHARACTERS = 160
 const TOOL_ROUTER_NAME = 'phloem'
 const availableTools = getCliTools()
@@ -130,7 +131,7 @@ export async function runAgentTurn(
     if (completion.usage) callbacks.onUsage?.(completion.usage)
     if (completion.toolCalls.length === 0) {
       if (!completion.content) throw new Error('The hosted AI backend returned an empty response with no tool calls.')
-      messages.push({ role: 'assistant', content: truncateText(completion.content, MAX_ASSISTANT_HISTORY_CHARACTERS) })
+      messages.push({ role: 'assistant', content: completion.content })
       compactHistory(messages)
       trimHistory(messages)
       return completion.content
@@ -138,9 +139,7 @@ export async function runAgentTurn(
 
     messages.push({
       role: 'assistant',
-      content: completion.content
-        ? truncateText(completion.content, MAX_ASSISTANT_TOOL_CONTENT_CHARACTERS)
-        : null,
+      content: completion.content ?? null,
       tool_calls: completion.toolCalls,
     })
 

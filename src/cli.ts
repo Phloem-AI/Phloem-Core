@@ -31,9 +31,9 @@ Plan replay options:
   --json                   Print a machine-readable JSON result
   -h, --help               Show this help
 
-Pass --model to select a hosted model. Plans, run records, and evidence use the
-Phloem data directory; set PHLOEM_DATA_DIR to select a directory (it must be an
-absolute path).
+Pass --model to select a hosted model. Plans, run records, and evidence are
+saved in the current working directory; set PHLOEM_DATA_DIR to use another
+absolute directory.
 `
 
 type ParsedRunOptions = {

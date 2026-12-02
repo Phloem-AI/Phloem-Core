@@ -2,7 +2,6 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createHash } from 'node:crypto'
-import { homedir } from 'node:os'
 import { BrowserOperationSchema, RunRecordSchema, TestPlanSchema, type BrowserOperation, type RunRecord, type TestPlan } from '../contracts.js'
 import { redactText } from '../security/redaction.js'
 import { redactZipArchive } from './redact-archive.js'
@@ -14,18 +13,8 @@ export function getArtifactDirectory(): string {
     return resolve(configured)
   }
 
-  const home = homedir()
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA
-    const dataHome = localAppData && isAbsolute(localAppData) ? localAppData : join(home, 'AppData', 'Local')
-    return join(dataHome, 'Phloem')
-  }
-  if (process.platform === 'darwin') {
-    return join(home, 'Library', 'Application Support', 'Phloem')
-  }
-  const xdgDataHome = process.env.XDG_DATA_HOME
-  const dataHome = xdgDataHome && isAbsolute(xdgDataHome) ? xdgDataHome : join(home, '.local', 'share')
-  return join(dataHome, 'phloem')
+  // Save plans, run records, and evidence in the directory where Phloem is run.
+  return resolve(process.cwd())
 }
 
 function artifactPath(path: string): string {
