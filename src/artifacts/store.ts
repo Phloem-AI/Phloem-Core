@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { createHash } from 'node:crypto'
 import { BrowserOperationSchema, RunRecordSchema, TestPlanSchema, type BrowserOperation, type RunRecord, type TestPlan } from '../contracts.js'
 import { redactText } from '../security/redaction.js'
+import { isArtifactPersistenceEnabled } from './persistence.js'
 import { redactZipArchive } from './redact-archive.js'
 
 export function getArtifactDirectory(): string {
@@ -51,6 +52,7 @@ function isWithin(root: string, target: string): boolean {
 }
 
 export async function savePlan(plan: unknown): Promise<{ path: string; plan: TestPlan }> {
+  if (!isArtifactPersistenceEnabled()) throw new Error('Plan saving is disabled in headless mode.')
   const parsed = TestPlanSchema.safeParse(plan)
   if (!parsed.success) {
     throw new Error('Invalid TestPlan: ' + parsed.error.issues.map(describeIssue).join('; '))
@@ -80,8 +82,11 @@ export async function loadPlan(pathOrName: string): Promise<{ path: string; plan
 
 export async function listPlans(): Promise<Array<{ name: string; path: string; schemaVersion: string }>> {
   const directory = artifactPath('plans/schema-2')
-  await mkdir(directory, { recursive: true })
-  const names = (await readdir(directory)).filter(name => name.endsWith('.json')).sort()
+  if (isArtifactPersistenceEnabled()) await mkdir(directory, { recursive: true })
+  const names = (await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })).filter(name => name.endsWith('.json')).sort()
   const result = []
   for (const name of names) {
     try {
@@ -95,6 +100,7 @@ export async function listPlans(): Promise<Array<{ name: string; path: string; s
 }
 
 export async function saveRunRecord(record: unknown, secrets: readonly string[] = []): Promise<string> {
+  if (!isArtifactPersistenceEnabled()) throw new Error('Run record saving is disabled in headless mode.')
   const parsed = RunRecordSchema.safeParse(record)
   if (!parsed.success) throw new Error('Invalid RunRecord: ' + parsed.error.issues.map(describeIssue).join('; '))
   const directory = artifactPath('runs')
@@ -218,6 +224,7 @@ export function evidenceAbsolutePath(runId: string, filename: string): string {
 }
 
 export async function ensureEvidenceDirectory(runId: string): Promise<void> {
+  if (!isArtifactPersistenceEnabled()) return
   await mkdir(artifactPath(`evidence/${safeName(runId)}`), { recursive: true })
 }
 
@@ -227,6 +234,7 @@ export async function saveEvidenceArtifact(
   content: string | Buffer,
   secrets: readonly string[] = [],
 ): Promise<string> {
+  if (!isArtifactPersistenceEnabled()) throw new Error('Evidence capture is disabled in headless mode.')
   const relativePath = evidenceRelativePath(runId, filename)
   const path = artifactPath(relativePath)
   await mkdir(join(path, '..'), { recursive: true })
@@ -236,6 +244,7 @@ export async function saveEvidenceArtifact(
 }
 
 export async function redactEvidenceFile(relativePath: string, secrets: readonly string[] = []): Promise<string | null> {
+  if (!isArtifactPersistenceEnabled()) return null
   const path = artifactPath(relativePath)
   let text: string
   try { text = await readFile(path, 'utf8') } catch (error) {
@@ -259,6 +268,7 @@ export async function redactEvidenceFile(relativePath: string, secrets: readonly
 
 /** Redact the text entries of a zip-based evidence archive (for example trace.zip). */
 export async function redactEvidenceArchive(relativePath: string, secrets: readonly string[] = []): Promise<string | null> {
+  if (!isArtifactPersistenceEnabled()) return null
   const path = artifactPath(relativePath)
   let content: Buffer
   try { content = await readFile(path) } catch (error) {

@@ -19,6 +19,7 @@ import {
   loadRunRecord,
   savePlan,
 } from '../artifacts/store.js'
+import { isArtifactPersistenceEnabled } from '../artifacts/persistence.js'
 import { runSavedPlan } from '../plans/run-saved-plan.js'
 import { createNavigationPolicy, parseWebsiteUrl } from '../policy/url-policy.js'
 import { extractSensitiveValues } from '../security/redaction.js'
@@ -508,9 +509,10 @@ async function endSession(sessionId: string): Promise<unknown> {
   const alreadyEnded = sessions.getEnded(sessionId)
   if (alreadyEnded !== undefined) return alreadyEnded
   const managed = await sessions.takeForEnd(sessionId)
+  const persistArtifacts = isArtifactPersistenceEnabled()
   let planPath: string | undefined
   let autoSaveError: string | undefined
-  if (managed.history.some((entry) => entry.succeeded)) {
+  if (persistArtifacts && managed.history.some((entry) => entry.succeeded)) {
     try {
       const saved = await saveUniqueAutoPlan(managed)
       planPath = saved.path
@@ -528,7 +530,7 @@ async function endSession(sessionId: string): Promise<unknown> {
     error?: string
   }> = []
   let evidenceDirectoryError: string | undefined
-  if (managed.bugs.length > 0) {
+  if (persistArtifacts && managed.bugs.length > 0) {
     try {
       await ensureEvidenceDirectory(`bug-reproductions/${managed.id}`)
     } catch (error) {
@@ -536,6 +538,14 @@ async function endSession(sessionId: string): Promise<unknown> {
     }
   }
   for (const bug of managed.bugs) {
+    if (!persistArtifacts) {
+      bugVideos.push({
+        bugId: bug.bugId,
+        title: bug.title,
+        error: 'Bug reproduction evidence is disabled in headless mode.',
+      })
+      continue
+    }
     if (evidenceDirectoryError) {
       bugVideos.push({
         bugId: bug.bugId,

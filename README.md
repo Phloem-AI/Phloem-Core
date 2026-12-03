@@ -1,12 +1,11 @@
 <h1 align="center"> PHLOEM-AI </h1>
 
 Phloem-AI is a CLI Agent that performs runtime AI-assisted verification on web based applications.
-The CLI owns the interactive agent and TUI; there is no MCP transport.
+The CLI can be run in headless mode in the CI.
 
 ## Requirements and installation
 
-Phloem requires Node.js 22.19 or newer. Install the package and Playwright's
-Chromium browser with:
+Phloem requires Node.js 22.19 or newer. Install the package:
 
 ```sh
 npm install -g phloem-ai
@@ -101,12 +100,22 @@ phloem-ai run checkout-flow --headed
 phloem-ai run checkout-flow --json
 phloem-ai --print "Test the checkout flow at https://example.test"
 phloem-ai --json --print "Check the sign-in page at https://example.test"
+phloem-ai --headless "Test the checkout flow at https://example.test"
+phloem-ai --headless --auth-token "$PHLOEM_PAT" "Test the sign-in page at https://example.test"
 ```
 
 `--print` runs a single model-driven request without the TUI. `--json` emits
-JSONL events and implies `--print`. Both use the same saved auth token as the
-interactive TUI. Local plan listing and deterministic replay do not require
-authentication.
+JSONL events and implies `--print`. `--headless` also implies `--print` and is
+intended for CI: it writes a Markdown report (default `test-report.md`) instead
+of saving plans, run records, or evidence. Both the report path and the Phloem
+PAT can be supplied explicitly with `--report <path>` and
+`--auth-token <token>`. If no token flag is given, Phloem reads
+`PHLOEM_AUTH_TOKEN` before falling back to the saved OS credential. Local plan
+listing and deterministic replay do not require authentication.
+
+Non-interactive agent runs never persist test plans, run records, or evidence,
+so a CI checkout stays clean. `run` still saves run records and evidence for
+deterministic plan replay; use `--no-evidence` to skip evidence capture.
 
 `run` replays a saved plan through the same deterministic runner used by the
 interactive workflow. It saves a RunRecord and evidence to the Phloem data
@@ -122,6 +131,22 @@ Replay options:
 - `--shared-flows`: reuse browser state between flows.
 - `--no-evidence`: skip screenshots, traces, HAR, and fact dumps.
 - `--json`: print a machine-readable replay result.
+
+## GitHub Actions
+
+A typical pull-request workflow replays committed plans deterministically, then
+runs an advisory headless exploration of the changed files:
+
+```sh
+phloem-ai --headless \
+  --auth-token "$PHLOEM_AUTH_TOKEN" \
+  --report "$RUNNER_TEMP/phloem-report.md" \
+  "Test the web app at http://localhost:3000. Focus on changes to: $CHANGED_FILES"
+```
+
+The command never writes plans, runs, or evidence; it only writes the
+report file. That report can be posted to the pull request with
+`gh pr comment --body-file "$RUNNER_TEMP/phloem-report.md"`.
 
 ## Test plans and evidence
 

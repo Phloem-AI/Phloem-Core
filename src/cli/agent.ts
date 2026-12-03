@@ -665,7 +665,7 @@ async function fetchWithRateLimitRetry(
       continue
     }
     if (response.status === 401) {
-      throw new Error('Phloem rejected the auth token. Run `phloem-ai login` and paste a current token.')
+      throw new Error('Phloem rejected the auth token. Run `phloem-ai login` and paste a current token, or pass one with --auth-token/PHLOEM_AUTH_TOKEN.')
     }
     throw new Error(`Hosted AI backend returned HTTP ${response.status}: ${body || response.statusText}`)
   }
