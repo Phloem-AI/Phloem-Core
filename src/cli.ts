@@ -1,11 +1,17 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import { runSavedPlan } from './plans/run-saved-plan.js'
 import { listPlans } from './artifacts/store.js'
+import { disableArtifactPersistence } from './artifacts/persistence.js'
 import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } from './cli/agent.js'
 import { clearStoredAuthToken, getOrPromptForAuthToken } from './cli/auth.js'
 import { getChatEndpoint } from './cli/backend.js'
 import { runInteractiveTui } from './cli/tui.js'
 import { renderMarkdown } from './cli/markdown.js'
 import { closeCliSessions } from './cli/tools.js'
+import { redactText } from './security/redaction.js'
+
+const DEFAULT_REPORT_PATH = 'test-report.md'
 
 const HELP = `Phloem-AI
 
@@ -19,7 +25,11 @@ Agent options:
   login                    Paste or replace your Phloem auth token
   logout                   Remove the saved Phloem auth token
   --model <id>             Hosted model
-  --print, -p <prompt>      Run one agent request and print the response
+  --print, -p <prompt>      Run one agent request without the TUI
+  --headless               Run without the TUI, save no plans/runs/evidence,
+                           and write a Markdown test report
+  --auth-token <token>     Phloem PAT for this run (or set PHLOEM_AUTH_TOKEN)
+  --report <path>          Headless report path (default: test-report.md)
   --json                   Emit JSONL events for a non-interactive run
 
 Plan replay options:
@@ -34,8 +44,23 @@ Plan replay options:
 
 Pass --model to select a hosted model. Plans, run records, and evidence are
 saved in the current working directory; set PHLOEM_DATA_DIR to use another
-absolute directory.
+absolute directory. Non-interactive agent runs (--print, --json, --headless)
+do not persist plans, run records, or evidence; they write a test report
+instead.
 `
+
+const AGENT_COMMAND_FLAGS = new Set([
+  'explore',
+  '--model',
+  '--print',
+  '-p',
+  '--json',
+  '--headless',
+  '--auth-token',
+  '--token',
+  '--pat',
+  '--report',
+])
 
 type ParsedRunOptions = {
   planPathOrName: string
@@ -92,7 +117,7 @@ export async function runCli(args = process.argv.slice(2)): Promise<number> {
   if (args[0] === 'login' || args[0] === 'logout') {
     return runAuthCommand(args[0], args.slice(1))
   }
-  if (args[0] !== undefined && args[0] !== 'explore' && args[0] !== '--model' && args[0] !== '--print' && args[0] !== '-p' && args[0] !== '--json') {
+  if (args[0] !== undefined && !AGENT_COMMAND_FLAGS.has(args[0])) {
     process.stderr.write(`Unknown command "${args[0]}".\n\n${HELP}`)
     return 2
   }
@@ -154,6 +179,9 @@ type ParsedAgentOptions = {
   model: string
   print: boolean
   json: boolean
+  headless: boolean
+  authToken?: string
+  reportPath: string
   prompt: string[]
 }
 
@@ -166,7 +194,7 @@ async function runAgentCommand(args: string[]): Promise<number> {
   let apiUrl: string
   let authToken: string
   try {
-    authToken = await getOrPromptForAuthToken()
+    authToken = await resolveAuthToken(parsed.authToken)
     apiUrl = getChatEndpoint()
   } catch (error) {
     const message = error instanceof Error ? error.message : 'An unexpected authentication error occurred.'
@@ -185,16 +213,21 @@ async function runAgentCommand(args: string[]): Promise<number> {
     }
   }
 
+  const headless = parsed.headless || parsed.print
   const prompt = parsed.prompt.join(' ').trim() || (process.stdin.isTTY ? '' : await readStdin())
   if (!prompt) {
-    process.stderr.write('--print requires a prompt or piped standard input.\n')
+    process.stderr.write('--print/--headless requires a prompt or piped standard input.\n')
     return 2
   }
 
+  const systemPrompt = headless
+    ? `${SYSTEM_PROMPT}\nThis is a headless CI run: do not save plans, run records, or evidence. Phloem writes the final response to the test report automatically.`
+    : SYSTEM_PROMPT
   const messages: ChatMessage[] = [
-    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'system', content: systemPrompt },
     { role: 'user', content: prompt },
   ]
+  const restorePersistence = headless ? disableArtifactPersistence() : undefined
   try {
     const response = await runAgentTurn(messages, {
       apiUrl,
@@ -224,7 +257,18 @@ async function runAgentCommand(args: string[]): Promise<number> {
         },
       },
     })
-    if (parsed.json) {
+    if (headless) {
+      const reportPath = await writeHeadlessReport(parsed.reportPath, response, {
+        model: parsed.model,
+        authToken,
+      })
+      if (parsed.json) {
+        process.stdout.write(JSON.stringify({ type: 'done', response }) + '\n')
+        process.stderr.write(`Test report written to ${reportPath}\n`)
+      } else {
+        process.stdout.write(`Test report written to ${reportPath}\n`)
+      }
+    } else if (parsed.json) {
       process.stdout.write(JSON.stringify({ type: 'done', response }) + '\n')
     } else {
       process.stdout.write(`${renderMarkdown(response)}\n`)
@@ -232,13 +276,49 @@ async function runAgentCommand(args: string[]): Promise<number> {
     return 0
   } catch (error) {
     const message = error instanceof Error ? error.message : 'An unexpected model error occurred.'
+    if (headless) {
+      await writeHeadlessReport(parsed.reportPath, `**Run failed:** ${message}`, {
+        model: parsed.model,
+        authToken,
+      }).catch(() => undefined)
+    }
     process.stderr.write(`Phloem agent failed: ${message}\n`)
     return 2
   } finally {
     await closeCliSessions().catch((error: unknown) => {
       process.stderr.write(`Phloem session cleanup failed: ${error instanceof Error ? error.message : 'unknown error'}\n`)
     })
+    restorePersistence?.()
   }
+}
+
+async function resolveAuthToken(flagToken: string | undefined): Promise<string> {
+  const provided = (flagToken ?? process.env.PHLOEM_AUTH_TOKEN ?? '').trim()
+  if (provided) {
+    if (/\s/.test(provided)) throw new Error('The auth token must not contain whitespace.')
+    return provided
+  }
+  return getOrPromptForAuthToken()
+}
+
+async function writeHeadlessReport(
+  reportPath: string,
+  response: string,
+  options: { model: string; authToken: string },
+): Promise<string> {
+  const absolutePath = resolve(reportPath)
+  const content = [
+    '# Phloem test report',
+    '',
+    `- Generated: ${new Date().toISOString()}`,
+    `- Model: ${options.model}`,
+    '',
+    response.trim(),
+    '',
+  ].join('\n')
+  await mkdir(dirname(absolutePath), { recursive: true })
+  await writeFile(absolutePath, redactText(content, [options.authToken]), 'utf8')
+  return absolutePath
 }
 
 async function runAuthCommand(command: 'login' | 'logout', args: string[]): Promise<number> {
@@ -277,6 +357,9 @@ function parseAgentOptions(args: string[]): ParsedAgentOptions | { error: string
   let model = getConfiguredModel()
   let print = false
   let json = false
+  let headless = false
+  let authToken: string | undefined
+  let reportPath = DEFAULT_REPORT_PATH
   const prompt: string[] = []
 
   for (let index = 0; index < args.length; index += 1) {
@@ -290,6 +373,25 @@ function parseAgentOptions(args: string[]): ParsedAgentOptions | { error: string
       print = true
       continue
     }
+    if (arg === '--headless') {
+      headless = true
+      print = true
+      continue
+    }
+    if (arg === '--auth-token' || arg === '--token' || arg === '--pat') {
+      const value = args[index + 1]
+      if (!value || value.startsWith('-')) return { error: `${arg} requires a token.` }
+      authToken = value
+      index += 1
+      continue
+    }
+    if (arg === '--report') {
+      const value = args[index + 1]
+      if (!value || value.startsWith('-')) return { error: '--report requires a file path.' }
+      reportPath = value
+      index += 1
+      continue
+    }
     if (arg === '--model') {
       const value = args[index + 1]
       if (!value || value.startsWith('-')) return { error: '--model requires a model ID.' }
@@ -301,8 +403,16 @@ function parseAgentOptions(args: string[]): ParsedAgentOptions | { error: string
     prompt.push(arg)
   }
 
-  if (prompt.length > 0 && !print) return { error: 'Prompts on the command line require --print.' }
-  return { model, print, json, prompt }
+  if (prompt.length > 0 && !print) return { error: 'Prompts on the command line require --print or --headless.' }
+  return {
+    model,
+    print,
+    json,
+    headless,
+    ...(authToken ? { authToken } : {}),
+    reportPath,
+    prompt,
+  }
 }
 
 async function readStdin(): Promise<string> {
