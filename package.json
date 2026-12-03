@@ -1,6 +1,6 @@
 {
   "name": "phloem-ai",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "A terminal web-testing agent with deterministic Playwright plan replay",
   "main": "dist/index.js",
   "engines": {
@@ -20,9 +20,9 @@
     "url": "git+https://github.com/Phloem-AI/Phloem-Core.git"
   },
   "keywords": [
-    "cli",
-    "tui",
-    "playwright",
+    "runtime testing",
+    "simulated users",
+    "ai assisted testing",
     "browser-testing"
   ],
   "author": "Qasim-Hassan",
@@ -43,7 +43,7 @@
   "bugs": {
     "url": "https://github.com/Phloem-AI/Phloem-Core/issues"
   },
-  "homepage": "https://github.com/Phloem-AI/Phloem-Core#readme",
+  "homepage": "https://phloem-ai.netlify.app",
   "bin": {
     "phloem-ai": "./dist/index.js"
   },
