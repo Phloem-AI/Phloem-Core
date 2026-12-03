@@ -43,7 +43,7 @@ Reusable assets are saved under the directory where Phloem is run. Set `PHLOEM_D
 ### Headless CLI mode
 
 ```sh
-phloem-ai --print "Test sign-in flow at 'website-URL'" # Headless mode for CLI
+phloem-ai --print "Test sign-in flow at 'website-URL'"
 phloem-ai --json --print "Test sign-in flow at 'website-URL'"
 ```
 
@@ -53,8 +53,7 @@ JSONL events and implies `--print`.
 ## Run in CI
 
 ```sh
-phloem-ai --headless "Test the checkout flow at https://example.test"
-phloem-ai --headless --auth-token "$PHLOEM_PAT" "Test the sign-in page at https://example.test"
+phloem-ai --headless --auth-token "$PHLOEM_PAT" "Test the changes at $URL"
 ```
 
 It writes a Markdown report (default `test-report.md`) instead
