@@ -72,19 +72,7 @@ so a CI checkout stays clean.
 
 ### GitHub Actions
 
-A typical pull-request workflow replays committed plans deterministically, then
-runs an advisory headless exploration of the changed files:
-
-```sh
-phloem-ai --headless \
-  --auth-token "$PHLOEM_AUTH_TOKEN" \
-  --report "$RUNNER_TEMP/phloem-report.md" \
-  "Test the web app at http://localhost:3000. Focus on changes to: $CHANGED_FILES"
-```
-
-The command never writes plans, runs, or evidence; it only writes the
-report file. That report can be posted to the pull request with
-`gh pr comment --body-file "$RUNNER_TEMP/phloem-report.md"`.
+Use the [phloem-action](https://github.com/Phloem-AI/phloem-action) to integrate Phloem AI in your github actions CI.
 
 ## Development
 
