@@ -45,10 +45,13 @@ Reusable assets are saved under the directory where Phloem is run. Set `PHLOEM_D
 ```sh
 phloem-ai --print "Test sign-in flow at 'website-URL'"
 phloem-ai --json --print "Test sign-in flow at 'website-URL'"
+phloem-ai --headless "Test sign-in flow at 'website-URL'"
 ```
 
 `--print` runs a single model-driven request without the TUI. `--json` emits
 JSONL events and implies `--print`. 
+
+`--headless` saves the output in *test-report.md* file, instead of printing it in CLI.
 
 ## Run in CI
 
