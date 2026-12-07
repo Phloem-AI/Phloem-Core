@@ -14,7 +14,7 @@ export function getArtifactDirectory(): string {
     return resolve(configured)
   }
 
-  // Save plans, run records, and evidence in the directory where Phloem is run.
+  // Save Phloem assets in the directory where Phloem is run.
   return resolve(process.cwd())
 }
 
@@ -57,7 +57,7 @@ export async function savePlan(plan: unknown): Promise<{ path: string; plan: Tes
   if (!parsed.success) {
     throw new Error('Invalid TestPlan: ' + parsed.error.issues.map(describeIssue).join('; '))
   }
-  const directory = artifactPath('plans/schema-2')
+  const directory = artifactPath('phloem')
   await mkdir(directory, { recursive: true })
   const path = join(directory, safeName(parsed.data.name) + '.json')
   const content = JSON.stringify(parsed.data, null, 2) + '\n'
@@ -65,11 +65,15 @@ export async function savePlan(plan: unknown): Promise<{ path: string; plan: Tes
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
     throw new Error('A plan with this name already exists; choose another name.')
   })
-  return { path: toPosix('plans/schema-2/' + basename(path)), plan: parsed.data }
+  return { path: toPosix('phloem/' + basename(path)), plan: parsed.data }
 }
 
 export async function loadPlan(pathOrName: string): Promise<{ path: string; plan: TestPlan }> {
-  const path = pathOrName.endsWith('.json') ? artifactPath(pathOrName) : artifactPath('plans/schema-2/' + safeName(pathOrName) + '.json')
+  const directory = artifactPath('phloem')
+  const path = pathOrName.endsWith('.json') ? artifactPath(pathOrName) : artifactPath('phloem/' + safeName(pathOrName) + '.json')
+  if (!isWithin(directory, path) || dirname(path) !== directory) {
+    throw new Error('Plan paths must point to a JSON file directly inside phloem/.')
+  }
   let raw: unknown
   try { raw = JSON.parse(await readFile(path, 'utf8')) } catch (error) { throw new Error('Could not read plan: ' + (error instanceof Error ? error.message : 'invalid JSON')) }
   const parsed = TestPlanSchema.safeParse(raw)
@@ -77,11 +81,17 @@ export async function loadPlan(pathOrName: string): Promise<{ path: string; plan
     const version = typeof raw === 'object' && raw !== null && 'schemaVersion' in raw ? String((raw as {schemaVersion: unknown}).schemaVersion) : 'missing'
     throw new Error('Invalid TestPlan schemaVersion or fields (received schemaVersion ' + version + '): ' + parsed.error.issues.map(describeIssue).join('; '))
   }
-  return { path: toPosix('plans/schema-2/' + basename(path)), plan: parsed.data }
+  return { path: toPosix('phloem/' + basename(path)), plan: parsed.data }
 }
 
-export async function listPlans(): Promise<Array<{ name: string; path: string; schemaVersion: string }>> {
-  const directory = artifactPath('plans/schema-2')
+export async function listPlans(): Promise<Array<{
+  name: string
+  path: string
+  schemaVersion: string
+  startUrl?: string
+  flowIds: string[]
+}>> {
+  const directory = artifactPath('phloem')
   if (isArtifactPersistenceEnabled()) await mkdir(directory, { recursive: true })
   const names = (await readdir(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return []
@@ -90,8 +100,14 @@ export async function listPlans(): Promise<Array<{ name: string; path: string; s
   const result = []
   for (const name of names) {
     try {
-      const loaded = await loadPlan(join('plans/schema-2', name))
-      result.push({ name: loaded.plan.name, path: loaded.path, schemaVersion: loaded.plan.schemaVersion })
+      const loaded = await loadPlan(join('phloem', name))
+      result.push({
+        name: loaded.plan.name,
+        path: loaded.path,
+        schemaVersion: loaded.plan.schemaVersion,
+        startUrl: loaded.plan.startUrl,
+        flowIds: loaded.plan.flows.map((flow) => flow.id),
+      })
     } catch {
       // Corrupt files are surfaced by loading them directly; listing stays usable.
     }
