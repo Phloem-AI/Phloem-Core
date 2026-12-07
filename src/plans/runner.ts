@@ -73,7 +73,7 @@ export async function runPlan(options: PlanRunOptions): Promise<PlanRunResult> {
   const startedAt = options.startedAt ?? new Date().toISOString()
   const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS
   const isolated = options.isolatedFlows ?? true
-  const captureEvidence = options.captureEvidence ?? true
+  const captureEvidence = options.captureEvidence ?? false
   // Storage state remains workspace-scoped even though saved artifacts are global.
   const storageStatePath = options.storageStatePath ? await resolveWorkspacePath(options.storageStatePath) : undefined
   // Playwright writes HAR and trace data before post-processing. Avoid creating

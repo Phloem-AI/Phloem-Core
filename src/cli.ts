@@ -38,15 +38,17 @@ Plan replay options:
   --storage-state <path>   Load Playwright storage state from the working directory
   --max-steps <number>     Limit total replay steps (default: 150)
   --shared-flows           Reuse one browser context across flows
-  --no-evidence            Skip screenshots, traces, HAR, and fact dumps
+  --save-run               Save the run record (off by default)
+  --save-evidence          Save screenshots, traces, HAR, and fact dumps
+  --no-evidence            Skip evidence capture (the default)
   --json                   Print a machine-readable JSON result
   -h, --help               Show this help
 
-Pass --model to select a hosted model. Plans, run records, and evidence are
-saved in the current working directory; set PHLOEM_DATA_DIR to use another
-absolute directory. Non-interactive agent runs (--print, --json, --headless)
-do not persist plans, run records, or evidence; they write a test report
-instead.
+Pass --model to select a hosted model. Tests are saved under phloem/ in the
+current working directory; set PHLOEM_DATA_DIR to use another absolute data
+directory. Run records and evidence are opt-in for deterministic replay.
+Non-interactive agent runs (--print, --json, --headless) do not persist plans,
+run records, or evidence; they write a test report instead.
 `
 
 const AGENT_COMMAND_FLAGS = new Set([
@@ -69,6 +71,7 @@ type ParsedRunOptions = {
   maxSteps: number
   isolatedFlows: boolean
   captureEvidence: boolean
+  persistRunRecord: boolean
   json: boolean
 }
 
@@ -161,7 +164,7 @@ async function runPlanCommand(args: string[]): Promise<number> {
       for (const flow of flowResults) {
         process.stdout.write(`  ${flow.flowId}: ${flow.verdict} (${flow.steps} steps)${flow.detail ? ` — ${flow.detail}` : ''}\n`)
       }
-      process.stdout.write(`Run record: ${runRecordPath}\n`)
+      if (runRecordPath) process.stdout.write(`Run record: ${runRecordPath}\n`)
       if (result.record.evidencePaths.length > 0) {
         process.stdout.write(`Evidence: ${result.record.evidencePaths.join(', ')}\n`)
       }
@@ -259,7 +262,6 @@ async function runAgentCommand(args: string[]): Promise<number> {
     })
     if (headless) {
       const reportPath = await writeHeadlessReport(parsed.reportPath, response, {
-        model: parsed.model,
         authToken,
       })
       if (parsed.json) {
@@ -278,7 +280,6 @@ async function runAgentCommand(args: string[]): Promise<number> {
     const message = error instanceof Error ? error.message : 'An unexpected model error occurred.'
     if (headless) {
       await writeHeadlessReport(parsed.reportPath, `**Run failed:** ${message}`, {
-        model: parsed.model,
         authToken,
       }).catch(() => undefined)
     }
@@ -304,15 +305,13 @@ async function resolveAuthToken(flagToken: string | undefined): Promise<string> 
 async function writeHeadlessReport(
   reportPath: string,
   response: string,
-  options: { model: string; authToken: string },
+  options: { authToken: string },
 ): Promise<string> {
   const absolutePath = resolve(reportPath)
   const content = [
     '# Phloem test report',
     '',
     `- Generated: ${new Date().toISOString()}`,
-    `- Model: ${options.model}`,
-    '',
     response.trim(),
     '',
   ].join('\n')
@@ -429,7 +428,8 @@ function parseRunOptions(args: string[]): ParsedRunOptions | { error: string } {
   let storageStatePath: string | undefined
   let maxSteps = 150
   let isolatedFlows = true
-  let captureEvidence = true
+  let captureEvidence = false
+  let persistRunRecord = false
   let json = false
 
   for (let index = 0; index < args.length; index += 1) {
@@ -448,6 +448,14 @@ function parseRunOptions(args: string[]): ParsedRunOptions | { error: string } {
     }
     if (arg === '--no-evidence') {
       captureEvidence = false
+      continue
+    }
+    if (arg === '--save-evidence') {
+      captureEvidence = true
+      continue
+    }
+    if (arg === '--save-run') {
+      persistRunRecord = true
       continue
     }
     if (arg === '--json') {
@@ -483,6 +491,7 @@ function parseRunOptions(args: string[]): ParsedRunOptions | { error: string } {
     maxSteps,
     isolatedFlows,
     captureEvidence,
+    persistRunRecord,
     json,
   }
 }

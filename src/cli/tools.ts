@@ -9,6 +9,8 @@ import {
   FlowSchema,
   type Assertion,
   type BrowserOperation,
+  type Flow,
+  type TestPlan,
 } from '../contracts.js'
 import {
   buildPlanFromRunRecord,
@@ -129,7 +131,7 @@ class SessionManager {
     const failures: string[] = []
     for (const id of active) {
       try {
-        const result = await endSession(id)
+        const result = await endSession(id, false)
         if (isRecord(result) && typeof result.closeError === 'string') failures.push(`${id}: ${result.closeError}`)
       } catch (error) {
         failures.push(`${id}: ${errorMessage(error)}`)
@@ -308,7 +310,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'plan_save',
-    'Save a plan. Args: name; exactly one of sessionId, flows, fromRunRecord. flow:{id,steps:[{op,purpose,expect?}]}.',
+    'Save assertion-bearing tests in phloem/. Args: name; exactly one of sessionId, flows, fromRunRecord. Every flow needs a descriptive id and at least one step expectation or global assertion. Multiple flows are saved as separate files.',
     z.object({
       name: z.string().trim().min(1).max(120),
       sessionId: z.string().uuid().optional(),
@@ -327,14 +329,14 @@ const tools: CliTool[] = [
         const { record, path } = await loadRunRecord(fromRunRecord)
         const rebuilt = buildPlanFromRunRecord(record, name, source)
         const recording = globalAssertions ? { ...rebuilt, globalAssertions } : rebuilt
-        const saved = await savePlan(recording)
+        const savedPlans = await saveFlowPlans(recording)
         return {
-          path: saved.path,
+          ...(savedPlans.length === 1 ? { path: savedPlans[0]!.path } : { paths: savedPlans.map((item) => item.path) }),
+          savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan }) => ({ path: savedPath, name: savedPlan.name })),
           sourceRunRecord: path,
           summary: {
-            name: recording.name,
             source: recording.source,
-            flows: recording.flows.length,
+            flows: savedPlans.length,
             steps: recording.flows.reduce((sum, flow) => sum + flow.steps.length, 0),
             origins: recording.origins,
             startUrl: recording.startUrl,
@@ -352,13 +354,13 @@ const tools: CliTool[] = [
           flows,
           globalAssertions: globalAssertions ?? [],
         }
-        const saved = await savePlan(recording)
+        const savedPlans = await saveFlowPlans(recording)
         return {
-          path: saved.path,
+          ...(savedPlans.length === 1 ? { path: savedPlans[0]!.path } : { paths: savedPlans.map((item) => item.path) }),
+          savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan }) => ({ path: savedPath, name: savedPlan.name })),
           summary: {
-            name,
             source,
-            flows: flows.length,
+            flows: savedPlans.length,
             steps: flows.reduce((sum, flow) => sum + flow.steps.length, 0),
             origins: recording.origins,
             startUrl: recording.startUrl,
@@ -375,20 +377,21 @@ const tools: CliTool[] = [
         startUrl: managed.startUrl.href,
         origins: managed.origins,
         flows: [{
-          id: 'captured-session',
+          id: flowIdFromName(name),
           preconditions: [],
-          steps: managed.history.map(({ succeeded: _succeeded, ...entry }) => entry),
+          steps: managed.history.filter((entry) => entry.succeeded).map(({ succeeded: _succeeded, ...entry }) => entry),
         }],
         globalAssertions: globalAssertions ?? [],
       }
-      const saved = await savePlan(recording)
+      const savedPlans = await saveFlowPlans(recording)
       return {
-        path: saved.path,
+        path: savedPlans[0]!.path,
+        savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan }) => ({ path: savedPath, name: savedPlan.name })),
         summary: {
           name,
           source,
           flows: 1,
-          steps: managed.history.length,
+          steps: recording.flows[0]!.steps.length,
           origins: managed.origins,
           startUrl: managed.startUrl.href,
           schemaVersion: '2',
@@ -398,35 +401,47 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'plan_list',
-    'List saved plans.',
+    'List saved tests in phloem/ with app URL and flow IDs so the relevant test can be selected.',
     z.object({}).strict(),
-    async () => (await listPlans()).slice(0, 20),
+    async () => listPlans(),
   ),
   defineTool(
     'plan_run',
-    'Replay a saved plan without a model. Args: planName or planPath; optional maxSteps, isolatedFlows, captureEvidence.',
+    'Replay a saved plan without model decisions. Returns each step outcome and failure detail. Args: planName or planPath; optional maxSteps, isolatedFlows, captureEvidence, persistRunRecord. Evidence and run records are off by default.',
     z.object({
       planPath: z.string().min(1).max(1000).optional(),
       planName: z.string().min(1).max(120).optional(),
       storageStatePath: z.string().min(1).max(1000).optional(),
       maxSteps: z.number().int().min(1).max(500).default(150),
       isolatedFlows: z.boolean().default(true),
-      captureEvidence: z.boolean().default(true),
+      captureEvidence: z.boolean().default(false),
+      persistRunRecord: z.boolean().default(false),
       sensitiveValues: z.array(z.string().min(3).max(1000)).max(50).optional(),
     }).strict().refine((value) => Boolean(value.planPath || value.planName), 'Provide planPath or planName.'),
-    async ({ planPath, planName, storageStatePath, maxSteps, isolatedFlows, captureEvidence, sensitiveValues }) => {
+    async ({ planPath, planName, storageStatePath, maxSteps, isolatedFlows, captureEvidence, persistRunRecord, sensitiveValues }) => {
       const { planPath: path, result, runRecordPath } = await runSavedPlan({
         planPathOrName: planPath ?? planName!,
         ...(storageStatePath ? { storageStatePath } : {}),
         maxSteps,
         isolatedFlows,
         captureEvidence,
+        persistRunRecord,
         ...(sensitiveValues ? { sensitiveValues } : {}),
       })
       const flows = result.flows.map((flow) => ({
         flowId: flow.flowId,
         verdict: flow.verdict,
-        steps: flow.steps.filter((step) => step.operation !== undefined).length,
+        preconditions: flow.preconditions,
+        globalPageAssertions: flow.globalPageAssertions,
+        steps: flow.steps.filter((step) => step.operation !== undefined).map((step, index) => ({
+          stepNumber: index + 1,
+          purpose: step.purpose,
+          operationOk: step.operationOk,
+          operationDetail: step.operationDetail,
+          expected: step.expect ?? [],
+          assertions: step.assertions,
+          failed: !step.operationOk || step.assertions.some((assertion) => !assertion.pass),
+        })),
         ...(flow.detail ? { detail: flow.detail } : {}),
       }))
       return {
@@ -434,16 +449,16 @@ const tools: CliTool[] = [
         verdict: result.verdict,
         planPath: path,
         flows,
-        runRecordPath,
+        ...(runRecordPath ? { runRecordPath } : {}),
         evidencePaths: result.record.evidencePaths,
       }
     },
   ),
   defineTool(
     'session_end',
-    'End a session; auto-save, replay queued bugs, return evidence. Args: sessionId.',
-    z.object({ sessionId: z.string().uuid() }).strict(),
-    async ({ sessionId }) => endSession(sessionId),
+    'End a session and replay queued bug reports. Do not save a plan automatically; call plan_save first. Video evidence is off unless explicitly requested. Args: sessionId, optional captureEvidence.',
+    z.object({ sessionId: z.string().uuid(), captureEvidence: z.boolean().default(false) }).strict(),
+    async ({ sessionId, captureEvidence }) => endSession(sessionId, captureEvidence),
   ),
   defineTool(
     'bug_report',
@@ -487,6 +502,33 @@ export function getCliTools(): Array<Pick<CliTool, 'name' | 'description' | 'par
   return tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
 }
 
+async function saveFlowPlans(recording: Omit<TestPlan, 'flows'> & { flows: Flow[] }): Promise<Array<{ path: string; plan: TestPlan }>> {
+  const plans = recording.flows.map((flow): TestPlan => {
+    if (!flow.steps.some((step) => step.expect.length > 0) && recording.globalAssertions.length === 0) {
+      throw new Error(`Flow "${flow.id}" needs at least one step expectation or global assertion before it can be saved as a test.`)
+    }
+    return {
+      ...recording,
+      name: recording.flows.length === 1 ? recording.name : flow.id,
+      flows: [flow],
+    }
+  })
+  const saved: Array<{ path: string; plan: TestPlan }> = []
+  for (const plan of plans) saved.push(await savePlan(plan))
+  return saved
+}
+
+function flowIdFromName(value: string): string {
+  const normalized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '')
+  return normalized || 'captured-flow'
+}
+
 export async function invokeCliTool(name: string, input: unknown): Promise<unknown> {
   const tool = tools.find((candidate) => candidate.name === name)
   if (!tool) throw new Error(`Unknown Phloem tool "${name}".`)
@@ -505,21 +547,11 @@ export function getCliActiveSessions(): Array<{ id: string; url: string; started
   return sessions.list()
 }
 
-async function endSession(sessionId: string): Promise<unknown> {
+async function endSession(sessionId: string, captureEvidence: boolean): Promise<unknown> {
   const alreadyEnded = sessions.getEnded(sessionId)
   if (alreadyEnded !== undefined) return alreadyEnded
   const managed = await sessions.takeForEnd(sessionId)
   const persistArtifacts = isArtifactPersistenceEnabled()
-  let planPath: string | undefined
-  let autoSaveError: string | undefined
-  if (persistArtifacts && managed.history.some((entry) => entry.succeeded)) {
-    try {
-      const saved = await saveUniqueAutoPlan(managed)
-      planPath = saved.path
-    } catch (error) {
-      autoSaveError = errorMessage(error).slice(0, 500)
-    }
-  }
   const bugVideos: Array<{
     bugId: string
     title: string
@@ -530,7 +562,7 @@ async function endSession(sessionId: string): Promise<unknown> {
     error?: string
   }> = []
   let evidenceDirectoryError: string | undefined
-  if (persistArtifacts && managed.bugs.length > 0) {
+  if (persistArtifacts && captureEvidence && managed.bugs.length > 0) {
     try {
       await ensureEvidenceDirectory(`bug-reproductions/${managed.id}`)
     } catch (error) {
@@ -554,7 +586,7 @@ async function endSession(sessionId: string): Promise<unknown> {
       })
       continue
     }
-    if (bug.steps.some((step) => step.op.type === 'fill')) {
+    if (captureEvidence && bug.steps.some((step) => step.op.type === 'fill')) {
       bugVideos.push({
         bugId: bug.bugId,
         title: bug.title,
@@ -563,13 +595,15 @@ async function endSession(sessionId: string): Promise<unknown> {
       continue
     }
     const filename = `bug-${bug.bugId}.webm`
+    const videoPath = captureEvidence
+      ? evidenceAbsolutePath(`bug-reproductions/${managed.id}`, filename)
+      : undefined
     try {
-      const videoPath = evidenceAbsolutePath(`bug-reproductions/${managed.id}`, filename)
       const replay = await BrowserSession.open({
         startUrl: managed.startUrl,
         navigationPolicy: createNavigationPolicy(managed.startUrl, '', managed.origins),
         sensitiveValues: managed.sensitiveValues,
-        evidence: { videoPath },
+        ...(videoPath ? { evidence: { videoPath } } : {}),
       })
       const stepResults: Array<{
         index: number
@@ -619,7 +653,7 @@ async function endSession(sessionId: string): Promise<unknown> {
         reproduced,
         ...(firstFailedStep !== undefined ? { firstFailedStep } : {}),
         stepResults,
-        evidencePath: evidenceRelativePath(`bug-reproductions/${managed.id}`, filename),
+        ...(videoPath ? { evidencePath: evidenceRelativePath(`bug-reproductions/${managed.id}`, filename) } : {}),
       })
     } catch (error) {
       bugVideos.push({ bugId: bug.bugId, title: bug.title, error: errorMessage(error).slice(0, 500) })
@@ -637,16 +671,16 @@ async function endSession(sessionId: string): Promise<unknown> {
     endedAt: new Date().toISOString(),
     url: managed.browser.facts.redact(safeUrl(managed.browser.currentUrl)),
     facts: managed.browser.facts.digest(managed.browser.facts.all(), { exemplars: 2 }),
-    ...(planPath ? { savedPlanPath: planPath } : {}),
-    ...(autoSaveError ? { autoSaveError } : {}),
     ...(closeError ? { closeError } : {}),
     bugVideos,
     persistedArtifacts: Boolean(planPath || bugVideos.some((bug) => bug.evidencePath)),
     note: bugVideos.length === 0
       ? 'Downloaded files were cleaned up with the browser session.'
+      : persistArtifacts && !captureEvidence
+        ? 'Queued bug reproductions were replayed without saving video evidence.'
       : bugVideos.every((bug) => bug.evidencePath)
         ? 'Every queued bug replay produced a WebM video.'
-        : 'Some bug replay videos could not be produced; inspect each bugVideos result for details.',
+        : 'Some queued bug replay videos could not be produced; inspect each bugVideos result for details.',
     activeSessions: sessions.list(),
   }
   sessions.rememberEnded(sessionId, result)
@@ -661,30 +695,6 @@ export function buildAutoPlanName(hostname: string, attempt = 1): string {
     .slice(0, 98)
   const base = words ? `${words}-plan` : 'phloem-plan'
   return attempt > 1 ? `${base}-${attempt}` : base
-}
-
-async function saveUniqueAutoPlan(managed: ManagedSession): Promise<{ path: string; plan: unknown }> {
-  for (let attempt = 1; attempt <= 100; attempt += 1) {
-    const name = buildAutoPlanName(managed.startUrl.hostname, attempt)
-    try {
-      return await savePlan({
-        schemaVersion: '2',
-        name,
-        source: 'Automatically saved from exploratory session',
-        startUrl: managed.startUrl.href,
-        origins: managed.origins,
-        flows: [{
-          id: 'captured-session',
-          preconditions: [],
-          steps: managed.history.filter((entry) => entry.succeeded).map(({ succeeded: _succeeded, ...entry }) => entry),
-        }],
-        globalAssertions: [],
-      })
-    } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes('already exists')) throw error
-    }
-  }
-  throw new Error('Could not create a unique automatic plan name after 100 attempts.')
 }
 
 async function buildHealthReport(managed: ManagedSession, maxPages: number, includeA11y: boolean): Promise<unknown> {
