@@ -503,18 +503,18 @@ export function getCliTools(): Array<Pick<CliTool, 'name' | 'description' | 'par
 }
 
 async function saveFlowPlans(recording: Omit<TestPlan, 'flows'> & { flows: Flow[] }): Promise<Array<{ path: string; plan: TestPlan }>> {
-  const saved: Array<{ path: string; plan: TestPlan }> = []
-  for (const flow of recording.flows) {
+  const plans = recording.flows.map((flow): TestPlan => {
     if (!flow.steps.some((step) => step.expect.length > 0) && recording.globalAssertions.length === 0) {
       throw new Error(`Flow "${flow.id}" needs at least one step expectation or global assertion before it can be saved as a test.`)
     }
-    const plan: TestPlan = {
+    return {
       ...recording,
       name: recording.flows.length === 1 ? recording.name : flow.id,
       flows: [flow],
     }
-    saved.push(await savePlan(plan))
-  }
+  })
+  const saved: Array<{ path: string; plan: TestPlan }> = []
+  for (const plan of plans) saved.push(await savePlan(plan))
   return saved
 }
 

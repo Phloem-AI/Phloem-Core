@@ -28,7 +28,7 @@ export const TOOL_SIGNATURES: Record<string, string> = {
   plan_save: 'plan_save(name, sessionId|flows|fromRunRecord, flows:[{id,steps:[{op,purpose,expect}]}])',
   plan_list: 'plan_list() — saved test name, path, app URL, flow IDs',
   plan_run: 'plan_run(planName|planPath, maxSteps?, isolatedFlows?, captureEvidence?, persistRunRecord?)',
-  session_end: 'session_end(sessionId)',
+  session_end: 'session_end(sessionId, captureEvidence?)',
   bug_report: 'bug_report(sessionId, title, steps:[{op,purpose,expect?,expectedFailure?}])',
   health_sweep: 'health_sweep(sessionId|url, includeA11y?, maxPages?)',
 }

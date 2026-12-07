@@ -40,15 +40,15 @@ Plan replay options:
   --shared-flows           Reuse one browser context across flows
   --save-run               Save the run record (off by default)
   --save-evidence          Save screenshots, traces, HAR, and fact dumps
-  --no-evidence            Skip screenshots, traces, HAR, and fact dumps
+  --no-evidence            Skip evidence capture (the default)
   --json                   Print a machine-readable JSON result
   -h, --help               Show this help
 
-Pass --model to select a hosted model. Plans, run records, and evidence are
-saved in the current working directory; set PHLOEM_DATA_DIR to use another
-absolute directory. Non-interactive agent runs (--print, --json, --headless)
-do not persist plans, run records, or evidence; they write a test report
-instead.
+Pass --model to select a hosted model. Tests are saved under phloem/ in the
+current working directory; set PHLOEM_DATA_DIR to use another absolute data
+directory. Run records and evidence are opt-in for deterministic replay.
+Non-interactive agent runs (--print, --json, --headless) do not persist plans,
+run records, or evidence; they write a test report instead.
 `
 
 const AGENT_COMMAND_FLAGS = new Set([

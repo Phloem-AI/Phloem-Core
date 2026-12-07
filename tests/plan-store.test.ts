@@ -69,7 +69,7 @@ function validRecord(runId: string): Record<string, unknown> {
 test('savePlan validates, persists, and refuses silent overwrites', async () => {
   const name = 'overwrite-probe'
   const saved = await savePlan(validPlan(name))
-  assert.match(saved.path, /^plans\/schema-2\/overwrite-probe\.json$/)
+  assert.match(saved.path, /^phloem\/overwrite-probe\.json$/)
   const loaded = await loadPlan(name)
   assert.equal(loaded.plan.name, name)
   assert.equal(loaded.plan.flows[0]?.steps[0]?.purpose, 'open cart')
@@ -111,7 +111,7 @@ test('the default artifact directory is the directory where Phloem is running', 
 })
 
 test('loadPlan rejects unknown versions and missing files with actionable errors', async () => {
-  const directory = join(getArtifactDirectory(), 'plans', 'schema-2')
+  const directory = join(getArtifactDirectory(), 'phloem')
   mkdirSync(directory, { recursive: true })
   writeFileSync(join(directory, 'legacy.json'), JSON.stringify({ schemaVersion: '1', name: 'legacy' }))
   await assert.rejects(() => loadPlan('legacy'), /schemaVersion 1/)
@@ -229,6 +229,6 @@ test('punctuation-only plan names can be saved and loaded by name', async () => 
 test('plans are human-readable JSON with no control characters leaking', async () => {
   const name = 'readable-plan'
   await savePlan(validPlan(name))
-  const text = readFileSync(join(getArtifactDirectory(), 'plans', 'schema-2', `${name}.json`), 'utf8')
+  const text = readFileSync(join(getArtifactDirectory(), 'phloem', `${name}.json`), 'utf8')
   assert.match(text, /"schemaVersion": "2"/)
 })

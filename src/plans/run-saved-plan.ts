@@ -20,7 +20,7 @@ export interface RunSavedPlanResult {
   result: PlanRunResult
 }
 
-/** Load and replay a persisted plan, then store its validated run record. */
+/** Load and replay a persisted test, optionally retaining run and evidence artifacts. */
 export async function runSavedPlan(options: RunSavedPlanOptions): Promise<RunSavedPlanResult> {
   const { plan, path } = await loadPlan(options.planPathOrName)
   const { planPathOrName: _planPathOrName, persistRunRecord = false, ...runOptions } = options

@@ -3,7 +3,8 @@
 Phloem-AI is a CLI Agent that performs runtime AI-assisted verification on web based applications.
 The CLI can be run in headless mode in the [CI](#Run-in-CI).
 
-Tests get saved for later reruns. Visual evidence for bugs are also persisted. 
+Verified tests are saved in the `phloem/` directory for later reruns. Run records
+and visual evidence are not saved unless explicitly requested.
 
 ## Requirements and installation
 
@@ -36,9 +37,12 @@ phloem-ai run "plan-name" --headed
 phloem-ai run "plan-name" --json
 ```
 
-`run` saves run records and evidence for deterministic plan replay; use `--no-evidence` to skip evidence capture.
+`run` deterministically replays a saved test. Run records and evidence are off
+by default; pass `--save-run` and/or `--save-evidence` to retain them.
 
-Reusable assets are saved under the directory where Phloem is run. Set `PHLOEM_DATA_DIR` to use another absolute directory.
+Tests are saved under `phloem/` in the directory where Phloem is run. Set
+`PHLOEM_DATA_DIR` to use another absolute data directory; plans are stored in
+its `phloem/` subdirectory.
 
 ### Headless CLI mode
 
@@ -51,7 +55,8 @@ phloem-ai --headless "Test sign-in flow at 'website-URL'"
 `--print` runs a single model-driven request without the TUI. `--json` emits
 JSONL events and implies `--print`. 
 
-`--headless` saves the output in *test-report.md* file, instead of printing it in CLI.
+`--headless` writes the output to *test-report.md* instead of printing it in
+the CLI. It does not save plans, run records, or evidence.
 
 ## Run in CI
 
@@ -59,16 +64,14 @@ JSONL events and implies `--print`.
 phloem-ai --headless --auth-token "$PHLOEM_PAT" "Test the changes at $URL"
 ```
 
-It writes a Markdown report (default `test-report.md`) instead
-of saving plans, run records, or evidence. 
+It writes a Markdown report (default `test-report.md`) without saving plans,
+run records, or evidence. Headless mode does not save new tests; save a verified
+test from an interactive run for later CI replays.
 
 Both the report path and the Phloem PAT can be supplied explicitly with `--report <path>` and
 `--auth-token <token>`. If no token flag is given, Phloem reads
 `PHLOEM_AUTH_TOKEN` before falling back to the saved OS credential. Local plan
 listing and deterministic replay do not require authentication.
-
-Non-interactive agent runs never persist test plans, run records, or evidence,
-so a CI checkout stays clean. 
 
 ### GitHub Actions
 
