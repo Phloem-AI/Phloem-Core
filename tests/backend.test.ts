@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { getChatEndpoint, PHLOEM_API_BASE_URL } from '../src/cli/backend.js'
 
-test('default backend endpoint targets the local chat route', () => {
-  assert.equal(PHLOEM_API_BASE_URL, 'http://127.0.0.1:5000')
-  assert.equal(getChatEndpoint(), 'http://127.0.0.1:5000/chat')
+test('default backend endpoint targets the hosted chat route', () => {
+  assert.equal(PHLOEM_API_BASE_URL, 'https://server-nine-zeta-55.vercel.app')
+  assert.equal(getChatEndpoint(), 'https://server-nine-zeta-55.vercel.app/chat')
 })
 
 test('backend endpoint follows the configured HTTPS production base', () => {

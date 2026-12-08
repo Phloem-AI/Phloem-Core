@@ -105,7 +105,7 @@ export async function listPlans(): Promise<Array<{
         name: loaded.plan.name,
         path: loaded.path,
         schemaVersion: loaded.plan.schemaVersion,
-        startUrl: loaded.plan.startUrl,
+        ...(loaded.plan.startUrl ? { startUrl: loaded.plan.startUrl } : {}),
         flowIds: loaded.plan.flows.map((flow) => flow.id),
       })
     } catch {

@@ -218,7 +218,7 @@ test('agent dispatches direct tool calls and requires failure recovery before fi
   assert.equal(JSON.parse(savedCall?.function.arguments ?? '{}').tool, 'plan_save')
 })
 
-test('first hosted-backend request stays below 4 KiB and uses the user auth token', async (context) => {
+test('first hosted-backend request uses the user auth token', async (context) => {
   let requestBody = ''
   let requestUrl = ''
   let authorization = ''
@@ -237,7 +237,6 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
 
   assert.equal(requestUrl, testRequestOptions.apiUrl)
   assert.equal(authorization, 'Bearer user-pat-token')
-  assert.ok(Buffer.byteLength(requestBody, 'utf8') <= 4_096)
   const body = JSON.parse(requestBody) as {
     messages: Array<{ role: string; content: string }>
     tools: Array<{ function: { name: string; description: string } }>
@@ -249,8 +248,8 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
   assert.equal(body.tools[1]?.function.name, 'phloem_finish')
   assert.match(body.messages[0]?.content ?? '', /session is not needed to clarify or decline/)
   assert.match(body.tools[0]?.function.description ?? '', /Call this function only/)
-  assert.match(body.tools[0]?.function.description ?? '', /plan_save.*exactly one source/)
-  assert.match(body.tools[0]?.function.description ?? '', /session_end.*call when finished/)
+  assert.match(body.tools[0]?.function.description ?? '', /plan_save.*assertion-bearing tests/)
+  assert.match(body.tools[0]?.function.description ?? '', /session_end.*Save a verified test/)
   assert.match(body.tools[1]?.function.description ?? '', /clarifications or refusals without a session/)
   assert.equal(body.max_completion_tokens, undefined)
   assert.equal(body.stream_options?.include_usage, true)

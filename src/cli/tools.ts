@@ -708,7 +708,7 @@ async function endSession(sessionId: string, captureEvidence: boolean): Promise<
     facts: managed.browser.facts.digest(managed.browser.facts.all(), { exemplars: 2 }),
     ...(closeError ? { closeError } : {}),
     bugVideos,
-    persistedArtifacts: Boolean(planPath || bugVideos.some((bug) => bug.evidencePath)),
+    persistedArtifacts: bugVideos.some((bug) => bug.evidencePath),
     note: bugVideos.length === 0
       ? 'Downloaded files were cleaned up with the browser session.'
       : persistArtifacts && !captureEvidence
