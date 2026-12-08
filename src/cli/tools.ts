@@ -4,6 +4,7 @@ import { evaluateAssertions } from '../assert/engine.js'
 import { BrowserSession, BrowserOperationError } from '../browser/session.js'
 import {
   AssertionSchema,
+  LocatorSchema,
   BrowserOperationSchema,
   BugReportSchema,
   FlowSchema,
@@ -178,6 +179,18 @@ class SessionManager {
 
 const sessions = new SessionManager()
 
+type MfaInputProvider = (prompt: string) => Promise<string>
+let mfaInputProvider: MfaInputProvider | undefined
+
+/** Register a local MFA prompt handler. Without one, MFA flows are skipped (for example in CI). */
+export function setMfaInputProvider(provider?: MfaInputProvider): () => void {
+  const previous = mfaInputProvider
+  mfaInputProvider = provider
+  return () => {
+    if (mfaInputProvider === provider) mfaInputProvider = previous
+  }
+}
+
 export interface CliTool {
   name: string
   description: string
@@ -274,6 +287,28 @@ const tools: CliTool[] = [
           suggestion: 'Observe the current page and allowed origins, then choose a supported browser operation.',
         }
       }
+    },
+  ),
+  defineTool(
+    'mfa_checkpoint',
+    'Pause for a one-time MFA code in interactive mode, enter it locally into the observed code field, and optionally submit it. In headless/CI mode this skips the protected flow. Never include the code in tool arguments.',
+    z.object({
+      sessionId: z.string().uuid(),
+      prompt: z.string().trim().min(1).max(300),
+      target: LocatorSchema,
+      submitTarget: LocatorSchema.optional(),
+    }).strict(),
+    async ({ sessionId, prompt, target, submitTarget }) => {
+      const provideInput = mfaInputProvider
+      if (!provideInput) return { status: 'skipped', reason: 'MFA requires local user input; skip this protected flow and continue other exploration.' }
+      const managed = await sessions.get(sessionId)
+      const code = (await provideInput(prompt)).trim()
+      if (!code || code.length > 1000) throw new Error('Enter an MFA code containing 1 to 1000 characters.')
+      managed.sensitiveValues.push(code)
+      managed.browser.addSensitiveValue(code)
+      await managed.browser.execute({ type: 'fill', target, value: code })
+      if (submitTarget) await managed.browser.execute({ type: 'click', target: submitTarget })
+      return { status: 'submitted', detail: 'The locally entered MFA code was submitted. Its value was not returned to the model.' }
     },
   ),
   defineTool(

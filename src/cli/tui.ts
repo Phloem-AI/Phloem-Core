@@ -12,7 +12,7 @@ import {
 } from '@earendil-works/pi-tui'
 import { SYSTEM_PROMPT, getConfiguredModel, runAgentTurn, type ChatMessage } from './agent.js'
 import { createMarkdownComponent } from './markdown.js'
-import { closeCliSessions, invokeCliTool, reapCliSessions } from './tools.js'
+import { closeCliSessions, invokeCliTool, reapCliSessions, setMfaInputProvider } from './tools.js'
 
 const DISCLAIMER =
   'Phloem sends your prompts and page observations to its hosted AI service for inference. Do not test pages containing confidential data. Browser actions are restricted to Phloem’s allowlist.'
@@ -64,6 +64,25 @@ export async function runInteractiveTui(
   let running = false
   let closing = false
   let activeController: AbortController | undefined
+  let pendingMfaSubmit: ((value: string) => void) | undefined
+  let pendingMfaCancel: (() => void) | undefined
+  const knownMfaCodes = new Set<string>()
+  const unregisterMfaProvider = setMfaInputProvider((prompt) => new Promise<string>((resolve, reject) => {
+    if (closing) { reject(new Error('Interactive session is closing.')); return }
+    addText('\u001b[1;38;5;220mMFA required\u001b[0m  ' + prompt + '\n\u001b[2mEnter the one-time code below and press Enter. The code is not added to chat history.\u001b[0m\n')
+    setStatus('Waiting for MFA code')
+    editor.setText('')
+    const onAbort = (): void => { cleanup(); reject(new Error('MFA input was cancelled.')) }
+    const cleanup = (): void => {
+      pendingMfaSubmit = undefined
+      pendingMfaCancel = undefined
+      activeController?.signal.removeEventListener('abort', onAbort)
+      if (!closing) setStatus('Resuming')
+    }
+    pendingMfaSubmit = (value) => { cleanup(); resolve(value) }
+    pendingMfaCancel = onAbort
+    activeController?.signal.addEventListener('abort', onAbort, { once: true })
+  }))
   let reaper: NodeJS.Timeout | undefined
   let resolveClosed: () => void = () => undefined
   const closed = new Promise<void>((resolve) => {
@@ -84,6 +103,8 @@ export async function runInteractiveTui(
   const close = async (): Promise<void> => {
     if (closing) return
     closing = true
+    pendingMfaCancel?.()
+    unregisterMfaProvider()
     activeController?.abort()
     if (reaper) clearInterval(reaper)
     try {
@@ -206,9 +227,22 @@ export async function runInteractiveTui(
   }
 
   editor.onSubmit = (value) => {
-    const prompt = value.trim()
-    if (!prompt) return
-    editor.addToHistory(value)
+    if (pendingMfaSubmit) {
+      const code = value.trim()
+      editor.setText('')
+      if (!code) {
+        addText('\u001b[33mEnter a non-empty MFA code.\u001b[0m\n')
+        return
+      }
+      knownMfaCodes.add(code)
+      addText('\u001b[2mMFA code received; resuming the agent.\u001b[0m\n')
+      pendingMfaSubmit(code)
+      return
+    }
+    const rawPrompt = value.trim()
+    if (!rawPrompt) return
+    const prompt = [...knownMfaCodes].reduce((text, code) => text.split(code).join('[redacted]'), rawPrompt)
+    editor.addToHistory(prompt)
     editor.setText('')
     if (queue.length >= MAX_QUEUED_PROMPTS) {
       addText(`\u001b[33mThe prompt queue is full (${MAX_QUEUED_PROMPTS}). Wait for Phloem to finish.\u001b[0m\n`)
@@ -220,6 +254,11 @@ export async function runInteractiveTui(
 
   tui.addInputListener((data) => {
     if (!matchesKey(data, 'ctrl+c')) return undefined
+    if (pendingMfaCancel) {
+      pendingMfaCancel()
+      activeController?.abort()
+      return { consume: true }
+    }
     if (activeController) {
       activeController.abort()
       return { consume: true }
