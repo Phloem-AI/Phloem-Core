@@ -1,6 +1,6 @@
 {
   "name": "phloem-ai",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "A terminal web-testing agent with deterministic Playwright plan replay",
   "main": "dist/index.js",
   "engines": {

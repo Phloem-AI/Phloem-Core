@@ -81,7 +81,7 @@ export async function runCli(args = process.argv.slice(2)): Promise<number> {
     return 0
   }
   if (args[0] === '--version' || args[0] === '-v') {
-    process.stdout.write('0.1.7\n')
+    process.stdout.write('0.1.8\n')
     return 0
   }
   if (args[0] === 'list') {
