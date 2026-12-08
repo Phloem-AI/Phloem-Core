@@ -233,7 +233,7 @@ test('first hosted-backend request stays below 4 KiB and uses the user auth toke
     { role: 'user', content: 'Test this website.' },
   ]
 
-  await runAgentTurn(messages, { ...testRequestOptions, model: 'qwen/qwen3.8-27b' })
+  await runAgentTurn(messages, { ...testRequestOptions, model: 'phloem-internal' })
 
   assert.equal(requestUrl, testRequestOptions.apiUrl)
   assert.equal(authorization, 'Bearer user-pat-token')
@@ -390,7 +390,7 @@ test('rate-limit waits are parsed from backend error text and headers', () => {
   const errorBody = JSON.stringify({
     error: {
       message:
-        'Rate limit reached for model `qwen/qwen3.8-27b` on output tokens per minute (OTPM): Limit 1000, Used 243, Requested 900. Please try again in 8.58s.',
+        'Rate limit reached for model `phloem-internal` on output tokens per minute (OTPM): Limit 1000, Used 243, Requested 900. Please try again in 8.58s.',
     },
   })
   assert.equal(parseRateLimitWaitMs(errorBody), 8_580)
@@ -421,7 +421,7 @@ test('agent waits for the stated delay and retries a 429 once', async (context) 
 
   const response = await runAgentTurn(messages, {
     ...testRequestOptions,
-    model: 'qwen/qwen3.8-27b',
+    model: 'phloem-internal',
     callbacks: {
       onRateLimitWait: (waitMs, attempt) => {
         waits.push({ waitMs, attempt })
@@ -453,7 +453,7 @@ test('agent exits after the single rate-limit retry also fails', async (context)
   await assert.rejects(
     runAgentTurn(messages, {
       ...testRequestOptions,
-      model: 'qwen/qwen3.8-27b',
+      model: 'phloem-internal',
       callbacks: { onRateLimitWait: () => { waits += 1 } },
     }),
     /HTTP 429/,
@@ -472,7 +472,7 @@ test('agent does not retry non-rate-limit HTTP errors', async (context) => {
   await assert.rejects(
     runAgentTurn(
       [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
-      { ...testRequestOptions, model: 'qwen/qwen3.8-27b' },
+      { ...testRequestOptions, model: 'phloem-internal' },
     ),
     /HTTP 413/,
   )
@@ -506,7 +506,7 @@ test('agent cancellation interrupts the rate-limit wait without retrying', async
       [{ role: 'system', content: 'system' }, { role: 'user', content: 'test' }],
       {
       ...testRequestOptions,
-        model: 'qwen/qwen3.8-27b',
+        model: 'phloem-internal',
         signal: controller.signal,
         callbacks: { onRateLimitWait: () => controller.abort() },
       },

@@ -181,6 +181,10 @@ export class BrowserSession {
     return [...this.knownSensitiveValues]
   }
 
+  addSensitiveValue(value: string): void {
+    if (value.length > 0) this.knownSensitiveValues.add(value)
+  }
+
   listDownloads(): Array<{ downloadId: string; fileName: string; url: string; startedAt: string; status: string; failure?: string }> {
     this.assertUsable()
     return [...this.downloads.values()].map(({ id, fileName, url, startedAt, status, failure }) => ({
@@ -458,7 +462,7 @@ export class BrowserSession {
       this.lastActionStatus = { ok: true, detail }
       return detail
     } catch (error) {
-      this.lastActionStatus = { ok: false, detail: error instanceof Error ? error.message : 'Browser action failed.' }
+      this.lastActionStatus = { ok: false, detail: this.redactKnownValues(error instanceof Error ? error.message : 'Browser action failed.') }
       if (this.blockedNavigation) {
         const blocked = this.blockedNavigation
         try {
