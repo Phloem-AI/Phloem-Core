@@ -325,11 +325,13 @@ test('observe can wait for delayed SPA content before taking its snapshot', asyn
   }
 })
 
-test('compact observations stay small, omit visible text, and send deltas after the first snapshot', async (context) => {
+test('observations return the full accessibility snapshot for busy pages', async (context) => {
+  const links = Array.from({ length: 30 }, (_, index) => `<a href="/menu/${index}">Menu item ${index}</a>`).join('')
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' })
     response.end(`<!doctype html><html><body>
-      <h1>Compact fixture</h1>
+      <h1>Busy fixture</h1>
+      <nav>${links}</nav>
       <button id="add">Add item</button>
       <p id="status">Empty</p>
       <div>${'long text '.repeat(500)}</div>
@@ -341,28 +343,25 @@ test('compact observations stay small, omit visible text, and send deltas after 
   const startUrl = parseWebsiteUrl(baseUrl)
   const session = await BrowserSession.open({ startUrl, navigationPolicy: createNavigationPolicy(startUrl) })
   try {
-    const first = JSON.parse(await session.observe(0, { mode: 'compact' })) as {
+    const first = JSON.parse(await session.observe(0)) as {
+      accessibleSnapshot: string
+      visibleText: string
       snapshot?: string
-      interactive: string[]
-      unchanged?: boolean
+      interactive?: string[]
     }
-    assert.ok(JSON.stringify(first).length <= 2_000)
-    assert.equal('visibleText' in first, false)
-    assert.equal(typeof first.snapshot, 'string')
-    assert.ok(first.interactive.some((line) => line.includes('Add item')))
-
-    const second = JSON.parse(await session.observe(0, { mode: 'compact' })) as { snapshot?: string; unchanged?: boolean }
-    assert.equal(second.unchanged, true)
-    assert.equal('snapshot' in second, false)
+    assert.match(first.accessibleSnapshot, /Menu item 29/)
+    assert.match(first.accessibleSnapshot, /Add item/)
+    assert.match(first.visibleText, /long text/)
+    assert.equal('snapshot' in first, false)
+    assert.equal('interactive' in first, false)
 
     await session.execute({ type: 'click', target: { role: 'button', name: 'Add item', exact: true } })
-    const third = JSON.parse(await session.observe(0, { mode: 'compact' })) as {
+    const second = JSON.parse(await session.observe(0)) as {
       actionStatus?: { ok: boolean }
-      changed?: { added: string[] }
+      accessibleSnapshotDelta: string
     }
-    assert.equal(third.actionStatus?.ok, true)
-    assert.ok(third.changed?.added.join(' ').includes('Added item'))
-    assert.ok(JSON.stringify(third).length <= 2_000)
+    assert.equal(second.actionStatus?.ok, true)
+    assert.match(second.accessibleSnapshotDelta, /Added item/)
   } finally {
     await session.close()
   }

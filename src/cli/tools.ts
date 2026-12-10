@@ -243,7 +243,7 @@ const tools: CliTool[] = [
           sessionId: managed.id,
           startedAt: managed.startedAt,
           activeSessions: sessions.list(),
-          observation: JSON.parse(await managed.browser.observe(args.initialWaitMs, { mode: 'compact' })) as unknown,
+          observation: JSON.parse(await managed.browser.observe(args.initialWaitMs)) as unknown,
         }
       } catch (error) {
         await sessions.end(managed.id).catch(() => undefined)
@@ -260,7 +260,7 @@ const tools: CliTool[] = [
     }).strict(),
     async ({ sessionId, waitMs }) => {
       const managed = await sessions.get(sessionId)
-      return JSON.parse(await managed.browser.observe(waitMs, { mode: 'compact' })) as unknown
+      return JSON.parse(await managed.browser.observe(waitMs)) as unknown
     },
   ),
   defineTool(
@@ -274,7 +274,7 @@ const tools: CliTool[] = [
         const detail = await managed.browser.execute(op)
         managed.history.push({ op, purpose, expect: [], succeeded: true })
         const observation = await managed.browser
-          .observe(0, { mode: 'compact' })
+          .observe(0)
           .then((value) => JSON.parse(value) as unknown)
           .catch(() => undefined)
         return { ok: true, detail, ...(observation === undefined ? {} : { observation }) }
