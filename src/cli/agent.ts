@@ -1,6 +1,6 @@
 import { getCliActiveSessions, getCliTools, invokeCliTool, sensitiveValuesFromPrompts } from './tools.js'
 
-const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
+const DEFAULT_MODEL = 'phloem'
 // No input-context cap by default: keep every tool result and exchange so the
 // model can see what it has already done. Set the env vars to impose a cap.
 export const MAX_CONTEXT_CHARACTERS = readPositiveInt('PHLOEM_MAX_CONTEXT_CHARS', Number.POSITIVE_INFINITY)
