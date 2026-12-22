@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BrowserOperationError, BrowserSession } from '../src/browser/session.js'
@@ -69,6 +69,50 @@ test('Chromium snapshots accessible UI, redacts sensitive fields, and executes a
       { page: session.assertionPage, facts: session.facts },
     )
     assert.equal(result[0]?.pass, true)
+  } finally {
+    await session.close()
+  }
+})
+
+test('uploadFiles handles a custom upload button that opens the browser file chooser', async (context) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' })
+    response.end(`<!doctype html><html><body>
+      <h1>Import data</h1>
+      <button id="choose">Click to upload CSV</button>
+      <input id="file" type="file" accept=".csv" hidden>
+      <p id="status">No file selected</p>
+      <script>
+        const input = document.querySelector('#file')
+        document.querySelector('#choose').addEventListener('click', () => input.click())
+        input.addEventListener('change', async () => {
+          const file = input.files[0]
+          document.querySelector('#status').textContent = 'Loaded ' + file.name + ': ' + await file.text()
+        })
+      </script>
+    </body></html>`)
+  })
+  const baseUrl = await listen(server)
+  context.after(() => close(server))
+  const directory = mkdtempSync(join(process.cwd(), '.phloem-upload-'))
+  context.after(() => rmSync(directory, { recursive: true, force: true }))
+  const csvPath = join(directory, 'customers.csv')
+  writeFileSync(csvPath, 'email,name\nqa@example.test,Sample User\n', 'utf8')
+  const startUrl = parseWebsiteUrl(baseUrl)
+  const session = await BrowserSession.open({
+    startUrl,
+    navigationPolicy: createNavigationPolicy(startUrl),
+  })
+
+  try {
+    await session.execute({
+      type: 'uploadFiles',
+      trigger: { role: 'button', name: 'Click to upload CSV', exact: true },
+      files: [csvPath],
+    })
+    await session.assertionPage.getByText('Loaded customers.csv:', { exact: false }).waitFor()
+    const status = await session.assertionPage.locator('#status').textContent()
+    assert.equal(status, 'Loaded customers.csv: email,name\nqa@example.test,Sample User\n')
   } finally {
     await session.close()
   }

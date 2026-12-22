@@ -265,7 +265,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'browser_act',
-    'Run one allowlisted browser op. Args: sessionId, op. Ops: navigate{url}; goBack; click/check/uncheck{target:{role,name,exact?}}; fill{target,value}; select{target,value}; press{key}; scroll{direction,amount}; uploadFiles{label,files}; waitForVisible{target,timeoutMs}.',
+    'Run one allowlisted browser op. Args: sessionId, op. Ops: navigate{url}; goBack; click/check/uncheck{target:{role,name,exact?}}; fill{target,value}; select{target,value}; press{key}; scroll{direction,amount}; uploadFiles{files,label? | trigger:{role,name,exact?}} (provide exactly one; trigger clicks a custom upload control and handles its browser file chooser); waitForVisible{target,timeoutMs}.',
     z.object({ sessionId: z.string().uuid(), op: BrowserOperationSchema }).strict(),
     async ({ sessionId, op }) => {
       const managed = await sessions.get(sessionId)

@@ -33,10 +33,14 @@ const GoBackOperationSchema = z.object({ type: z.literal('goBack') }).strict()
 const UploadFilesOperationSchema = z
   .object({
     type: z.literal('uploadFiles'),
-    label: z.string().trim().min(1).max(200).describe('Accessible label for the file input.'),
+    label: z.string().trim().min(1).max(200).describe('Accessible label for the file input.').optional(),
+    trigger: LocatorSchema.describe('Visible control that opens the browser file chooser.').optional(),
     files: z.array(z.string().trim().min(1).max(1000)).min(1).max(10),
   })
   .strict()
+  .refine((operation) => (operation.label === undefined) !== (operation.trigger === undefined), {
+    message: 'Provide exactly one of label or trigger.',
+  })
 
 const TargetOperationSchema = z
   .object({

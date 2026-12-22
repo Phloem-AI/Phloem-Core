@@ -73,6 +73,12 @@ const testRequestOptions = {
   getAuthToken: async () => 'user-pat-token',
 }
 
+test('system prompt requests exhaustive app-flow coverage unless the user scopes the request', () => {
+  assert.match(SYSTEM_PROMPT, /test every user-facing flow the app exposes as exhaustively as practical/i)
+  assert.match(SYSTEM_PROMPT, /When the user names a specific flow, keep testing scoped to that flow/i)
+  assert.match(SYSTEM_PROMPT, /custom upload control that opens the browser\/OS file chooser/i)
+})
+
 test('agent parses streamed backend text across CRLF event boundaries', async (context) => {
   const chunks = [
     'data: {"choices":[{"delta":{"content":"Hello "}}]}\r\n\r\n',

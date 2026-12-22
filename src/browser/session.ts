@@ -356,8 +356,19 @@ export class BrowserSession {
             }
             files.push(resolvedPath)
           }
-          await this.page.getByLabel(operation.label, { exact: true }).setInputFiles(files)
-          operationDescription = `Uploaded ${files.length} file${files.length === 1 ? '' : 's'} to the file input labeled "${operation.label}".`
+          if (operation.label !== undefined) {
+            await this.page.getByLabel(operation.label, { exact: true }).setInputFiles(files)
+            operationDescription = `Uploaded ${files.length} file${files.length === 1 ? '' : 's'} to the file input labeled "${operation.label}".`
+          } else if (operation.trigger !== undefined) {
+            const [fileChooser] = await Promise.all([
+              this.page.waitForEvent('filechooser', { timeout: 10_000 }),
+              this.target(operation.trigger).click(),
+            ])
+            await fileChooser.setFiles(files)
+            operationDescription = `Uploaded ${files.length} file${files.length === 1 ? '' : 's'} using the file chooser opened by ${operation.trigger.role} "${operation.trigger.name}".`
+          } else {
+            throw new BrowserOperationError('File uploads require an accessible input label or a control that opens the file chooser.')
+          }
           break
         }
         case 'click':
@@ -800,7 +811,9 @@ function describeOperation(operation: BrowserOperation): string {
     case 'goBack':
       return 'Went back to the previous page in browser history.'
     case 'uploadFiles':
-      return `Uploaded ${operation.files.length} file${operation.files.length === 1 ? '' : 's'} to the file input labeled "${operation.label}".`
+      return operation.label !== undefined
+        ? `Uploaded ${operation.files.length} file${operation.files.length === 1 ? '' : 's'} to the file input labeled "${operation.label}".`
+        : `Uploaded ${operation.files.length} file${operation.files.length === 1 ? '' : 's'} through the control that opens the file chooser.`
     case 'press':
       return `Pressed ${operation.key}.`
     case 'scroll':
