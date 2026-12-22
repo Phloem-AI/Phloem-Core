@@ -16,6 +16,22 @@ test('browser operations retain the allowlist and reject executable or extra fie
     }).success,
     false,
   )
+  assert.equal(BrowserOperationSchema.safeParse({ type: 'uploadFiles', label: 'CSV file', files: ['sample.csv'] }).success, true)
+  assert.equal(
+    BrowserOperationSchema.safeParse({
+      type: 'uploadFiles',
+      trigger: { role: 'button', name: 'Click to upload CSV' },
+      files: ['sample.csv'],
+    }).success,
+    true,
+  )
+  assert.equal(BrowserOperationSchema.safeParse({ type: 'uploadFiles', files: ['sample.csv'] }).success, false)
+  assert.equal(
+    BrowserOperationSchema.safeParse({
+      type: 'uploadFiles', label: 'CSV file', trigger: { role: 'button', name: 'Click to upload CSV' }, files: ['sample.csv'],
+    }).success,
+    false,
+  )
 })
 
 test('assertion and plan schemas reject unknown types and malformed plans', () => {
