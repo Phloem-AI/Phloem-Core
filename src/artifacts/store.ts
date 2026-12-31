@@ -125,6 +125,46 @@ export async function loadPlan(pathOrName: string): Promise<{ path: string; plan
   return { path: toPosix('phloem/' + basename(path)), plan: parsed.data }
 }
 
+export async function loadPlanByName(name: string): Promise<{ path: string; plan: TestPlan }> {
+  const path = planPathForName(name)
+  const plan = await readExistingPlan(path)
+  if (!plan) throw new Error(`No saved plan named "${name}" exists under phloem/.`)
+  if (plan.name !== name) throw new Error(`The saved plan name does not exactly match "${name}".`)
+  return { path: toPosix('phloem/' + basename(path)), plan }
+}
+
+export async function updatePlanByName(name: string, replacement: unknown): Promise<{ path: string; plan: TestPlan }> {
+  if (!isArtifactPersistenceEnabled()) throw new Error('Plan editing is disabled in headless mode.')
+  const existing = await loadPlanByName(name)
+  const parsed = TestPlanSchema.safeParse(replacement)
+  if (!parsed.success) {
+    throw new Error('Invalid TestPlan: ' + parsed.error.issues.map(describeIssue).join('; '))
+  }
+  if (parsed.data.name !== existing.plan.name) {
+    throw new Error('Updating a plan cannot change its name.')
+  }
+
+  const path = planPathForName(name)
+  await writeFile(path, JSON.stringify(parsed.data, null, 2) + '\n', 'utf8')
+  return { path: existing.path, plan: parsed.data }
+}
+
+export async function deletePlanByName(name: string): Promise<{ name: string; path: string }> {
+  if (!isArtifactPersistenceEnabled()) throw new Error('Plan deletion is disabled in headless mode.')
+  const existing = await loadPlanByName(name)
+  await unlink(planPathForName(name))
+  return { name: existing.plan.name, path: existing.path }
+}
+
+function planPathForName(name: string): string {
+  const directory = artifactPath('phloem')
+  const path = artifactPath(join('phloem', safeName(name) + '.json'))
+  if (!isWithin(directory, path) || dirname(path) !== directory) {
+    throw new Error('Plan names must resolve to a JSON file directly inside phloem/.')
+  }
+  return path
+}
+
 export async function listPlans(): Promise<Array<{
   name: string
   path: string

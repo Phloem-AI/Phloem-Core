@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import test from 'node:test'
+import { loadPlanByName } from '../src/artifacts/store.js'
 import {
   compactHistory,
   MAX_CONTEXT_CHARACTERS,
@@ -77,6 +78,7 @@ test('system prompt requests exhaustive app-flow coverage unless the user scopes
   assert.match(SYSTEM_PROMPT, /test every user-facing flow the app exposes as exhaustively as practical/i)
   assert.match(SYSTEM_PROMPT, /When the user names a specific flow, keep testing scoped to that flow/i)
   assert.match(SYSTEM_PROMPT, /custom upload control that opens the browser\/OS file chooser/i)
+  assert.match(SYSTEM_PROMPT, /Only edit or delete saved plans when the user's own request explicitly asks for it/i)
 })
 
 test('agent parses streamed backend text across CRLF event boundaries', async (context) => {
@@ -312,6 +314,8 @@ test('first hosted-backend request uses the user auth token', async (context) =>
   assert.match(body.messages[0]?.content ?? '', /session is not needed to clarify or decline/)
   assert.match(body.tools[0]?.function.description ?? '', /Call this function only/)
   assert.match(body.tools[0]?.function.description ?? '', /plan_save.*assertion-bearing tests/)
+  assert.match(body.tools[0]?.function.description ?? '', /plan_update.*targeted changes/)
+  assert.match(body.tools[0]?.function.description ?? '', /plan_delete.*permanently delete/i)
   assert.match(body.tools[0]?.function.description ?? '', /session_end.*Save a verified test/)
   assert.match(body.tools[1]?.function.description ?? '', /clarifications or refusals without a session/)
   assert.equal(body.max_completion_tokens, undefined)
@@ -366,6 +370,70 @@ test('agent validates tool calls and appends tool results before continuing', as
   assert.deepEqual(toolResults, [[]])
   assert.ok(messages.some((message) => message.role === 'tool' && message.content === '[]'))
   assert.equal(responses.length, 0)
+})
+
+test('plan tools apply targeted edits and delete only the named saved plan', async (context) => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), 'phloem-plan-tools-'))
+  const previousDataDirectory = process.env.PHLOEM_DATA_DIR
+  process.env.PHLOEM_DATA_DIR = dataDirectory
+  context.after(() => {
+    if (previousDataDirectory === undefined) delete process.env.PHLOEM_DATA_DIR
+    else process.env.PHLOEM_DATA_DIR = previousDataDirectory
+    rmSync(dataDirectory, { recursive: true, force: true })
+  })
+
+  await invokeCliTool('plan_save', {
+    name: 'editable-plan',
+    source: 'Initial plan',
+    flows: [{
+      id: 'main-flow',
+      steps: [
+        {
+          op: { type: 'navigate', url: 'https://example.test/' },
+          purpose: 'Open the page',
+          expect: [{ type: 'titleIncludes', text: 'Example' }],
+        },
+        {
+          op: { type: 'click', target: { role: 'button', name: 'Continue' } },
+          purpose: 'Continue',
+          expect: [],
+        },
+      ],
+    }],
+  })
+
+  const updateResult = await invokeCliTool('plan_update', {
+    planName: 'editable-plan',
+    operations: [
+      {
+        action: 'updateStep',
+        flowId: 'main-flow',
+        stepNumber: 1,
+        changes: { purpose: 'Open the example page' },
+      },
+      { action: 'setMetadata', changes: { source: 'Updated by request' } },
+    ],
+  }) as { updated: boolean; name: string; operationsApplied: number }
+  assert.deepEqual(updateResult, {
+    updated: true,
+    name: 'editable-plan',
+    path: 'phloem/editable-plan.json',
+    operationsApplied: 2,
+    flowIds: ['main-flow'],
+  })
+
+  const updatedPlan = await loadPlanByName('editable-plan')
+  assert.equal(updatedPlan.plan.source, 'Updated by request')
+  assert.equal(updatedPlan.plan.flows[0]?.steps[0]?.purpose, 'Open the example page')
+  assert.equal(updatedPlan.plan.flows[0]?.steps[1]?.purpose, 'Continue')
+
+  const deleteResult = await invokeCliTool('plan_delete', { planName: 'editable-plan' })
+  assert.deepEqual(deleteResult, {
+    deleted: true,
+    name: 'editable-plan',
+    path: 'phloem/editable-plan.json',
+  })
+  await assert.rejects(() => loadPlanByName('editable-plan'), /No saved plan named/)
 })
 
 test('agent redacts sensitive browser fill values before display callbacks', async (context) => {
