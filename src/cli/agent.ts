@@ -41,7 +41,7 @@ const TOOL_PURPOSES: Record<string, string> = {
   download_list: 'List captured downloads.',
   download_read: 'Read download bytes in base64 chunks up to 64 KiB.',
   assert: 'Run deterministic page and browser-health checks; report each result.',
-  plan_save: 'Save assertion-bearing tests in phloem/. Use descriptive flow IDs. Each flow needs a step expectation or a global assertion; multiple flows become separate files.',
+  plan_save: 'Save assertion-bearing tests in phloem/. Use descriptive flow IDs. Each flow needs a step expectation or a global assertion; multiple flows become separate files. An identical retry reuses the existing file.',
   plan_list: 'List saved tests with app and flow metadata.',
   plan_run: 'Replay a saved test without model decisions. Results include step numbers, expected assertions, and observed failures. Run/evidence saving is off by default.',
   session_end: 'Close the session and replay queued bugs. Save a verified test with plan_save before ending; evidence is off by default.',
