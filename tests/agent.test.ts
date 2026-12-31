@@ -224,6 +224,63 @@ test('agent dispatches direct tool calls and requires failure recovery before fi
   assert.equal(JSON.parse(savedCall?.function.arguments ?? '{}').tool, 'plan_save')
 })
 
+test('agent reports a timed-out tool to the model and allows it to retry', async (context) => {
+  const previousTimeout = process.env.PHLOEM_TOOL_TIMEOUT_MS
+  process.env.PHLOEM_TOOL_TIMEOUT_MS = '10'
+  context.after(() => {
+    if (previousTimeout === undefined) delete process.env.PHLOEM_TOOL_TIMEOUT_MS
+    else process.env.PHLOEM_TOOL_TIMEOUT_MS = previousTimeout
+  })
+
+  const planSaveArguments = JSON.stringify({
+    input: JSON.stringify({
+      name: 'retry-plan',
+      flows: [{
+        id: 'main-flow',
+        preconditions: [],
+        steps: [{
+          op: { type: 'navigate', url: 'https://example.test/' },
+          purpose: 'Open the page',
+          expect: [{ type: 'titleIncludes', text: 'Example' }],
+        }],
+      }],
+    }),
+  })
+  const responses = [
+    responseWithEvents([directToolCallEvent('plan_save', planSaveArguments, 'first-save'), 'data: [DONE]\n\n']),
+    responseWithEvents([directToolCallEvent('plan_save', planSaveArguments, 'retry-save'), 'data: [DONE]\n\n']),
+    responseWithFinishSignal(['data: [DONE]\n\n'], 'The plan was saved.'),
+  ]
+  let requests = 0
+  context.mock.method(globalThis, 'fetch', async () => {
+    requests += 1
+    const response = responses.shift()
+    if (!response) throw new Error('Unexpected extra hosted AI request in test.')
+    return response
+  })
+  let toolInvocations = 0
+  const toolResults: Array<{ result: unknown; isError: boolean }> = []
+  const messages: ChatMessage[] = [{ role: 'system', content: 'system' }, { role: 'user', content: 'Save a plan.' }]
+
+  const response = await runAgentTurn(messages, {
+    ...testRequestOptions,
+    model: 'test-model',
+    invokeTool: async () => {
+      toolInvocations += 1
+      if (toolInvocations === 1) return new Promise<never>(() => {})
+      return { savedPlans: [{ alreadySaved: true }] }
+    },
+    callbacks: { onToolResult: (_name, result, isError) => toolResults.push({ result, isError }) },
+  })
+
+  assert.equal(response, 'The plan was saved.')
+  assert.equal(requests, 3)
+  assert.equal(toolInvocations, 2)
+  assert.deepEqual(toolResults.map(({ isError }) => isError), [true, false])
+  assert.match(JSON.stringify(toolResults[0]?.result), /execution timeout/)
+  assert.ok(messages.some((message) => message.role === 'tool' && message.tool_call_id === 'first-save'))
+})
+
 test('first hosted-backend request uses the user auth token', async (context) => {
   let requestBody = ''
   let requestUrl = ''

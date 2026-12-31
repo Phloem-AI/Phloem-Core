@@ -66,14 +66,21 @@ function validRecord(runId: string): Record<string, unknown> {
   }
 }
 
-test('savePlan validates, persists, and refuses silent overwrites', async () => {
+test('savePlan reuses identical existing plans but refuses different contents', async () => {
   const name = 'overwrite-probe'
   const saved = await savePlan(validPlan(name))
+  assert.equal(saved.alreadySaved, false)
   assert.match(saved.path, /^phloem\/overwrite-probe\.json$/)
   const loaded = await loadPlan(name)
   assert.equal(loaded.plan.name, name)
   assert.equal(loaded.plan.flows[0]?.steps[0]?.purpose, 'open cart')
-  await assert.rejects(() => savePlan(validPlan(name)), /already exists/)
+  const retry = await savePlan(validPlan(name))
+  assert.equal(retry.alreadySaved, true)
+  assert.deepEqual(retry.plan, saved.plan)
+  await assert.rejects(
+    () => savePlan({ ...validPlan(name), source: 'different plan contents' }),
+    /already exists with different contents/,
+  )
 })
 
 test('savePlan rejects schemaVersion mismatches with an actionable error', async () => {

@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { BrowserOperationSchema, RunRecordSchema, TestPlanSchema, type BrowserOperation, type RunRecord, type TestPlan } from '../contracts.js'
 import { redactText } from '../security/redaction.js'
 import { isArtifactPersistenceEnabled } from './persistence.js'
@@ -51,7 +52,7 @@ function isWithin(root: string, target: string): boolean {
   return path === '' || (path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path))
 }
 
-export async function savePlan(plan: unknown): Promise<{ path: string; plan: TestPlan }> {
+export async function savePlan(plan: unknown): Promise<{ path: string; plan: TestPlan; alreadySaved: boolean }> {
   if (!isArtifactPersistenceEnabled()) throw new Error('Plan saving is disabled in headless mode.')
   const parsed = TestPlanSchema.safeParse(plan)
   if (!parsed.success) {
@@ -59,13 +60,53 @@ export async function savePlan(plan: unknown): Promise<{ path: string; plan: Tes
   }
   const directory = artifactPath('phloem')
   await mkdir(directory, { recursive: true })
-  const path = join(directory, safeName(parsed.data.name) + '.json')
+  const path = artifactPath(join('phloem', safeName(parsed.data.name) + '.json'))
+  const existing = await readExistingPlan(path)
+  if (existing) return existingPlanResult(path, existing, parsed.data)
+
   const content = JSON.stringify(parsed.data, null, 2) + '\n'
-  await writeFile(path, content, { encoding: 'utf8', flag: 'wx' }).catch(async error => {
+  try {
+    await writeFile(path, content, { encoding: 'utf8', flag: 'wx' })
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    throw new Error('A plan with this name already exists; choose another name.')
-  })
-  return { path: toPosix('phloem/' + basename(path)), plan: parsed.data }
+    const racedExisting = await readExistingPlan(path)
+    if (racedExisting) return existingPlanResult(path, racedExisting, parsed.data)
+    throw error
+  }
+  return { path: toPosix('phloem/' + basename(path)), plan: parsed.data, alreadySaved: false }
+}
+
+function existingPlanResult(path: string, existing: TestPlan, requested: TestPlan): {
+  path: string
+  plan: TestPlan
+  alreadySaved: boolean
+} {
+  if (!isDeepStrictEqual(existing, requested)) {
+    throw new Error('A plan with this name already exists with different contents; choose another name.')
+  }
+  return { path: toPosix('phloem/' + basename(path)), plan: existing, alreadySaved: true }
+}
+
+async function readExistingPlan(path: string): Promise<TestPlan | undefined> {
+  let contents: string
+  try {
+    contents = await readFile(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+
+  let raw: unknown
+  try {
+    raw = JSON.parse(contents)
+  } catch {
+    throw new Error('A plan with this name already exists but is not valid JSON; choose another name.')
+  }
+  const parsed = TestPlanSchema.safeParse(raw)
+  if (!parsed.success) {
+    throw new Error('A plan with this name already exists but is not a valid Phloem test; choose another name.')
+  }
+  return parsed.data
 }
 
 export async function loadPlan(pathOrName: string): Promise<{ path: string; plan: TestPlan }> {

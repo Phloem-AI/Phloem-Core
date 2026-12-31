@@ -9,6 +9,7 @@ const MAX_RATE_LIMIT_RETRIES = 1
 const DEFAULT_RATE_LIMIT_WAIT_MS = 10_000
 const MAX_RATE_LIMIT_WAIT_MS = 120_000
 const RATE_LIMIT_WAIT_BUFFER_MS = 250
+const DEFAULT_TOOL_EXECUTION_TIMEOUT_MS = 120_000
 const MAX_CONSECUTIVE_TEXT_ONLY_RESPONSES = 2
 const MAX_HISTORY_MESSAGES = readPositiveInt('PHLOEM_MAX_HISTORY_MESSAGES', Number.POSITIVE_INFINITY)
 const MAX_ASSISTANT_TOOL_CONTENT_CHARACTERS = 160
@@ -40,7 +41,7 @@ const TOOL_PURPOSES: Record<string, string> = {
   download_list: 'List captured downloads.',
   download_read: 'Read download bytes in base64 chunks up to 64 KiB.',
   assert: 'Run deterministic page and browser-health checks; report each result.',
-  plan_save: 'Save assertion-bearing tests in phloem/. Use descriptive flow IDs. Each flow needs a step expectation or a global assertion; multiple flows become separate files.',
+  plan_save: 'Save assertion-bearing tests in phloem/. Use descriptive flow IDs. Each flow needs a step expectation or a global assertion; multiple flows become separate files. An identical retry reuses the existing file.',
   plan_list: 'List saved tests with app and flow metadata.',
   plan_run: 'Replay a saved test without model decisions. Results include step numbers, expected assertions, and observed failures. Run/evidence saving is off by default.',
   session_end: 'Close the session and replay queued bugs. Save a verified test with plan_save before ending; evidence is off by default.',
@@ -146,9 +147,11 @@ export async function runAgentTurn(
     model?: string
     signal?: AbortSignal
     callbacks?: AgentCallbacks
+    invokeTool?: typeof invokeCliTool
   },
 ): Promise<string> {
   const callbacks = options.callbacks ?? {}
+  const invokeTool = options.invokeTool ?? invokeCliTool
   const activeModel = options.model ?? getConfiguredModel()
   const suppliedPrompts = messages.flatMap((message) => message.role === 'user' ? [message.content] : [])
   const inheritedSensitiveValues = sensitiveValuesFromPrompts(suppliedPrompts)
@@ -281,7 +284,12 @@ export async function runAgentTurn(
             ]),
           ].slice(0, 50)
         }
-        result = await invokeCliTool(toolName, parsedArguments)
+        result = await invokeToolWithTimeout(
+          toolName,
+          parsedArguments,
+          readPositiveInt('PHLOEM_TOOL_TIMEOUT_MS', DEFAULT_TOOL_EXECUTION_TIMEOUT_MS),
+          invokeTool,
+        )
       } catch (error) {
         isError = true
         const reason = error instanceof Error ? error.message : 'An unexpected tool error occurred.'
@@ -309,6 +317,27 @@ export async function runAgentTurn(
       compactHistory(messages)
     }
     callbacks.onTextReset?.()
+  }
+}
+
+async function invokeToolWithTimeout(
+  name: string,
+  input: unknown,
+  timeoutMs: number,
+  invokeTool: typeof invokeCliTool,
+): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      invokeTool(name, input),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Tool "${name}" exceeded its ${timeoutMs} ms execution timeout.`))
+        }, timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
   }
 }
 
