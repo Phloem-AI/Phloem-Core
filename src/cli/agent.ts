@@ -29,7 +29,7 @@ export const TOOL_SIGNATURES: Record<string, string> = {
   plan_save: 'plan_save(name, sessionId|flows|fromRunRecord, flows:[{id,steps:[{op,purpose,expect}]}])',
   plan_list: 'plan_list() — saved test name, path, app URL, flow IDs',
   plan_run: 'plan_run(planName|planPath, maxSteps?, isolatedFlows?, captureEvidence?, persistRunRecord?)',
-  plan_update: 'plan_update(planName, operations:[setMetadata|setGlobalAssertions|addFlow|removeFlow|updateFlow|addStep|removeStep|updateStep]) — step numbers are one-based',
+  plan_update: 'plan_update(planName, operations:[{action:setMetadata,changes:{source?,startUrl?,origins?}}|{action:setGlobalAssertions,assertions}|{action:addFlow,flow}|{action:removeFlow,flowId}|{action:updateFlow,flowId,changes:{id?,preconditions?,maxSteps?}}|{action:addStep,flowId,stepNumber,step}|{action:removeStep,flowId,stepNumber}|{action:updateStep,flowId,stepNumber,changes:{op?,purpose?,expect?}}]) — step numbers are one-based',
   plan_delete: 'plan_delete(planName)',
   session_end: 'session_end(sessionId, captureEvidence?)',
   bug_report: 'bug_report(sessionId, title, steps:[{op,purpose,expect?,expectedFailure?}])',

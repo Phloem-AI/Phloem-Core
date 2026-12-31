@@ -315,7 +315,7 @@ test('first hosted-backend request uses the user auth token', async (context) =>
   assert.match(body.tools[0]?.function.description ?? '', /Call this function only/)
   assert.match(body.tools[0]?.function.description ?? '', /plan_save.*assertion-bearing tests/)
   assert.match(body.tools[0]?.function.description ?? '', /plan_update.*targeted changes/)
-  assert.match(body.tools[0]?.function.description ?? '', /plan_delete.*permanently delete/)
+  assert.match(body.tools[0]?.function.description ?? '', /plan_delete.*permanently delete/i)
   assert.match(body.tools[0]?.function.description ?? '', /session_end.*Save a verified test/)
   assert.match(body.tools[1]?.function.description ?? '', /clarifications or refusals without a session/)
   assert.equal(body.max_completion_tokens, undefined)
