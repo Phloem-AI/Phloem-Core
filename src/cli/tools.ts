@@ -8,6 +8,7 @@ import {
   BrowserOperationSchema,
   BugReportSchema,
   FlowSchema,
+  StepSchema,
   type Assertion,
   type BrowserOperation,
   type Flow,
@@ -15,12 +16,15 @@ import {
 } from '../contracts.js'
 import {
   buildPlanFromRunRecord,
+  deletePlanByName,
   ensureEvidenceDirectory,
   evidenceAbsolutePath,
   evidenceRelativePath,
   listPlans,
+  loadPlanByName,
   loadRunRecord,
   savePlan,
+  updatePlanByName,
 } from '../artifacts/store.js'
 import { isArtifactPersistenceEnabled } from '../artifacts/persistence.js'
 import { runSavedPlan } from '../plans/run-saved-plan.js'
@@ -223,6 +227,53 @@ const sessionStartSchema = z.object({
   storageStatePath: z.string().min(1).max(1000).optional(),
   sensitiveValues: z.array(z.string().min(3).max(1000)).max(50).optional(),
 }).strict()
+
+const PlanUpdateOperationSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('setMetadata'),
+    changes: z.object({
+      source: z.string().trim().min(1).max(500).optional(),
+      startUrl: z.string().url().nullable().optional(),
+      origins: z.array(z.string().url()).max(20).optional(),
+    }).strict().refine((changes) => Object.keys(changes).length > 0, 'Provide at least one metadata change.'),
+  }).strict(),
+  z.object({
+    action: z.literal('setGlobalAssertions'),
+    assertions: z.array(AssertionSchema).max(50),
+  }).strict(),
+  z.object({ action: z.literal('addFlow'), flow: FlowSchema }).strict(),
+  z.object({ action: z.literal('removeFlow'), flowId: z.string().min(1).max(64) }).strict(),
+  z.object({
+    action: z.literal('updateFlow'),
+    flowId: z.string().min(1).max(64),
+    changes: z.object({
+      id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(),
+      preconditions: z.array(AssertionSchema).max(20).optional(),
+      maxSteps: z.number().int().min(1).max(150).nullable().optional(),
+    }).strict().refine((changes) => Object.keys(changes).length > 0, 'Provide at least one flow change.'),
+  }).strict(),
+  z.object({
+    action: z.literal('addStep'),
+    flowId: z.string().min(1).max(64),
+    stepNumber: z.number().int().min(1).max(151).describe('One-based position to insert the step; use the current step count plus one to append.'),
+    step: StepSchema,
+  }).strict(),
+  z.object({
+    action: z.literal('removeStep'),
+    flowId: z.string().min(1).max(64),
+    stepNumber: z.number().int().min(1).max(150).describe('One-based position of the step to remove.'),
+  }).strict(),
+  z.object({
+    action: z.literal('updateStep'),
+    flowId: z.string().min(1).max(64),
+    stepNumber: z.number().int().min(1).max(150).describe('One-based position of the step to update.'),
+    changes: z.object({
+      op: BrowserOperationSchema.optional(),
+      purpose: z.string().trim().min(1).max(300).optional(),
+      expect: z.array(AssertionSchema).max(20).optional(),
+    }).strict().refine((changes) => Object.keys(changes).length > 0, 'Provide at least one step change.'),
+  }).strict(),
+])
 
 const tools: CliTool[] = [
   defineTool(
@@ -447,6 +498,35 @@ const tools: CliTool[] = [
     },
   ),
   defineTool(
+    'plan_update',
+    'Edit an existing saved test in phloem/. Args: planName (exact saved name), operations. Use targeted operations to change metadata, global assertions, flows, or individual steps; untouched plan content is preserved. Only edit a plan when the user explicitly asks.',
+    z.object({
+      planName: z.string().trim().min(1).max(120),
+      operations: z.array(PlanUpdateOperationSchema).min(1).max(50),
+    }).strict(),
+    async ({ planName, operations }) => {
+      const existing = await loadPlanByName(planName)
+      const updatedPlan = applyPlanUpdates(existing.plan, operations)
+      const saved = await updatePlanByName(planName, updatedPlan)
+      return {
+        updated: true,
+        name: saved.plan.name,
+        path: saved.path,
+        operationsApplied: operations.length,
+        flowIds: saved.plan.flows.map((flow) => flow.id),
+      }
+    },
+  ),
+  defineTool(
+    'plan_delete',
+    'Delete an existing saved test in phloem/. Args: planName (exact saved name). Only delete a plan when the user explicitly asks.',
+    z.object({ planName: z.string().trim().min(1).max(120) }).strict(),
+    async ({ planName }) => ({
+      deleted: true,
+      ...await deletePlanByName(planName),
+    }),
+  ),
+  defineTool(
     'plan_list',
     'List saved tests in phloem/ with app URL and flow IDs so the relevant test can be selected.',
     z.object({}).strict(),
@@ -565,6 +645,66 @@ async function saveFlowPlans(
   const saved: Array<{ path: string; plan: TestPlan; alreadySaved: boolean }> = []
   for (const plan of plans) saved.push(await savePlan(plan))
   return saved
+}
+
+function applyPlanUpdates(plan: TestPlan, operations: z.infer<typeof PlanUpdateOperationSchema>[]): TestPlan {
+  const updatedPlan = structuredClone(plan)
+  for (const operation of operations) {
+    if (operation.action === 'setMetadata') {
+      const { changes } = operation
+      if (changes.source !== undefined) updatedPlan.source = changes.source
+      if ('startUrl' in changes) {
+        if (changes.startUrl === null) delete updatedPlan.startUrl
+        else if (changes.startUrl !== undefined) updatedPlan.startUrl = changes.startUrl
+      }
+      if (changes.origins !== undefined) updatedPlan.origins = changes.origins
+      continue
+    }
+    if (operation.action === 'setGlobalAssertions') {
+      updatedPlan.globalAssertions = operation.assertions
+      continue
+    }
+    if (operation.action === 'addFlow') {
+      updatedPlan.flows.push(operation.flow)
+      continue
+    }
+    const flowIndex = updatedPlan.flows.findIndex((flow) => flow.id === operation.flowId)
+    if (flowIndex < 0) throw new Error(`Plan "${plan.name}" has no flow named "${operation.flowId}".`)
+    const flow = updatedPlan.flows[flowIndex]!
+    if (operation.action === 'removeFlow') {
+      updatedPlan.flows.splice(flowIndex, 1)
+      continue
+    }
+    if (operation.action === 'updateFlow') {
+      if (operation.changes.id !== undefined) flow.id = operation.changes.id
+      if (operation.changes.preconditions !== undefined) flow.preconditions = operation.changes.preconditions
+      if ('maxSteps' in operation.changes) {
+        if (operation.changes.maxSteps === null) delete flow.maxSteps
+        else if (operation.changes.maxSteps !== undefined) flow.maxSteps = operation.changes.maxSteps
+      }
+      continue
+    }
+    if (operation.action === 'addStep') {
+      if (operation.stepNumber > flow.steps.length + 1) {
+        throw new Error(`Step number ${operation.stepNumber} is out of range for flow "${flow.id}".`)
+      }
+      flow.steps.splice(operation.stepNumber - 1, 0, operation.step)
+      continue
+    }
+    if (operation.stepNumber > flow.steps.length) {
+      throw new Error(`Step number ${operation.stepNumber} is out of range for flow "${flow.id}".`)
+    }
+    const stepIndex = operation.stepNumber - 1
+    if (operation.action === 'removeStep') {
+      flow.steps.splice(stepIndex, 1)
+      continue
+    }
+    const step = flow.steps[stepIndex]!
+    if (operation.changes.op !== undefined) step.op = operation.changes.op
+    if (operation.changes.purpose !== undefined) step.purpose = operation.changes.purpose
+    if (operation.changes.expect !== undefined) step.expect = operation.changes.expect
+  }
+  return updatedPlan
 }
 
 function flowIdFromName(value: string): string {
