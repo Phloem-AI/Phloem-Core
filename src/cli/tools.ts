@@ -345,7 +345,7 @@ const tools: CliTool[] = [
   ),
   defineTool(
     'plan_save',
-    'Save assertion-bearing tests in phloem/. Args: name; exactly one of sessionId, flows, fromRunRecord. Every flow needs a descriptive id and at least one step expectation or global assertion. Multiple flows are saved as separate files.',
+    'Save assertion-bearing tests in phloem/. Args: name; exactly one of sessionId, flows, fromRunRecord. Every flow needs a descriptive id and at least one step expectation or global assertion. Multiple flows are saved as separate files. Retrying an identical save reuses the existing file without overwriting it.',
     z.object({
       name: z.string().trim().min(1).max(120),
       sessionId: z.string().uuid().optional(),
@@ -367,7 +367,11 @@ const tools: CliTool[] = [
         const savedPlans = await saveFlowPlans(recording)
         return {
           ...(savedPlans.length === 1 ? { path: savedPlans[0]!.path } : { paths: savedPlans.map((item) => item.path) }),
-          savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan }) => ({ path: savedPath, name: savedPlan.name })),
+          savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan, alreadySaved }) => ({
+            path: savedPath,
+            name: savedPlan.name,
+            alreadySaved,
+          })),
           sourceRunRecord: path,
           summary: {
             source: recording.source,
@@ -392,7 +396,11 @@ const tools: CliTool[] = [
         const savedPlans = await saveFlowPlans(recording)
         return {
           ...(savedPlans.length === 1 ? { path: savedPlans[0]!.path } : { paths: savedPlans.map((item) => item.path) }),
-          savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan }) => ({ path: savedPath, name: savedPlan.name })),
+          savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan, alreadySaved }) => ({
+            path: savedPath,
+            name: savedPlan.name,
+            alreadySaved,
+          })),
           summary: {
             source,
             flows: savedPlans.length,
@@ -421,7 +429,11 @@ const tools: CliTool[] = [
       const savedPlans = await saveFlowPlans(recording)
       return {
         path: savedPlans[0]!.path,
-        savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan }) => ({ path: savedPath, name: savedPlan.name })),
+        savedPlans: savedPlans.map(({ path: savedPath, plan: savedPlan, alreadySaved }) => ({
+          path: savedPath,
+          name: savedPlan.name,
+          alreadySaved,
+        })),
         summary: {
           name,
           source,
@@ -537,7 +549,9 @@ export function getCliTools(): Array<Pick<CliTool, 'name' | 'description' | 'par
   return tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
 }
 
-async function saveFlowPlans(recording: Omit<TestPlan, 'flows'> & { flows: Flow[] }): Promise<Array<{ path: string; plan: TestPlan }>> {
+async function saveFlowPlans(
+  recording: Omit<TestPlan, 'flows'> & { flows: Flow[] },
+): Promise<Array<{ path: string; plan: TestPlan; alreadySaved: boolean }>> {
   const plans = recording.flows.map((flow): TestPlan => {
     if (!flow.steps.some((step) => step.expect.length > 0) && recording.globalAssertions.length === 0) {
       throw new Error(`Flow "${flow.id}" needs at least one step expectation or global assertion before it can be saved as a test.`)
